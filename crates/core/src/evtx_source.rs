@@ -57,6 +57,9 @@ pub struct IngestParams {
 ///
 /// Format damage is reported in the returned [`SourceReport`]; `Err` is only for I/O failure
 /// or evidence that changed while it was being parsed.
+///
+/// On `Err` the sink may already have received events from a file that changed under the
+/// parser; the caller must discard everything it collected from this call.
 pub fn ingest_path(
     path: &Path,
     params: IngestParams,
