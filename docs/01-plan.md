@@ -338,7 +338,7 @@ A change is done when:
 - New hot-path code has a benchmark or an iai-callgrind baseline.
 - No new `unsafe`; no new dependency without a line in `DEPENDENCIES.md`.
 - User-visible changes update the changelog and, if needed, the query reference.
-- The PR states its effect on the budgets in `README.md` §4.
+- The PR states its effect on the budgets in `00-overview.md` §4.
 
 ---
 

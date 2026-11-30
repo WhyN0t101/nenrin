@@ -1,6 +1,6 @@
 # M0 brief: GPUI table spike and EVTX core
 
-Status: approved for work. `main` holds the scaffold (workspace, CI, rules). Rules in `AGENTS.md` apply to everything here. Scope contract: `09-review-and-v0.1-scope.md`.
+Status: approved for work. `main` holds the scaffold (workspace, CI, rules). Rules in `AGENTS.md` apply to everything here. Scope contract: `docs/09-review-and-v0.1-scope.md`.
 
 ## Goal
 
@@ -42,9 +42,9 @@ Files owned: `crates/core/**`, `tests/fixtures/**`, `tests/samples.lock`, `scrip
 
 Do these in order, one logical change per commit, test first.
 
-1. **Time (S2).** `time` module: FILETIME (100 ns ticks since 1601) to `i64` ns UTC with exact arithmetic, the 1601 zero sentinel mapped to unknown, out-of-range values flagged (never clamped), precision and status enums as in `02-architecture.md` §3.1 and ADR-003/027. Property tests with `proptest`: round-trip within precision, no panic for any `u64`. A golden test that 1.34e16 microseconds converts exactly.
+1. **Time (S2).** `time` module: FILETIME (100 ns ticks since 1601) to `i64` ns UTC with exact arithmetic, the 1601 zero sentinel mapped to unknown, out-of-range values flagged (never clamped), precision and status enums as in `docs/02-architecture.md` §3.1 and ADR-003/027. Property tests with `proptest`: round-trip within precision, no panic for any `u64`. A golden test that 1.34e16 microseconds converts exactly.
 2. **Hash and evidence guard (S2).** `hash` module: streaming SHA-256 of a file, `source_id` as the first 16 bytes (ADR-028). An `EvidenceGuard` that records size, mtime and SHA-256 before parsing and verifies them after. Open files read-only. A test proving the file is unchanged after an ingest.
-3. **Model (S2).** `model` module: the EVTX subset of the event in `02-architecture.md` §3.1 plus `Provenance` with locator `(chunk_index, event_record_id)` and flags (including `recovered`), and `RecordIssue` with severity, code, locator and message. Use plain structs for now; the struct-of-arrays store is a later round.
+3. **Model (S2).** `model` module: the EVTX subset of the event in `docs/02-architecture.md` §3.1 plus `Provenance` with locator `(chunk_index, event_record_id)` and flags (including `recovered`), and `RecordIssue` with severity, code, locator and message. Use plain structs for now; the struct-of-arrays store is a later round.
 4. **EVTX source (S3).** `evtx_source` module on `evtx = "0.15.1"`: iterate chunks and records, normalise to the model (event id, provider, channel, computer, level, user fields, a short message built from the event data, timestamp per ADR-027). Confirm and document in the module whether `evtx 0.15.1` gives a usable chunk index per record; if not, report the exact alternative. Golden NDJSON tests with `insta` on the small samples.
 5. **Hostile files (S4).** Tests on `sample_with_a_bad_chunk_magic.evtx`, `2-system-Security-dirty.evtx`, `Application_no_crc32.evtx`, `security_bad_string_cache.evtx`, `sample-with-zero-data-size-event.evtx`: no panic (use `catch_unwind` per chunk), partial success with counted issues, assertion on the counts.
 6. **Samples.** Run `scripts/fetch-samples.sh`; add the extra hostile samples above to `tests/samples.lock`, record the SHA-256 values it prints, and commit the lock. Commit only files under 100 KB into `tests/fixtures/evtx/` with a `MANIFEST.toml` (origin, commit, licence) and update `NOTICE`. Tests that need a missing sample skip locally with a visible message.
