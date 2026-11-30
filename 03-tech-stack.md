@@ -350,7 +350,7 @@ rustup default stable        # rust-toolchain.toml then selects 1.100.1
 ```
 
 Everything lives in `~/.rustup` and `~/.cargo`; `rustup self uninstall` removes it.
-Add `cmake`, `clang` or `vulkan-headers` **only** if the first GPUI build reports
+Note: on 2026-11-30 the owner also installed `cmake`, `clang`, `mold` and `vulkan-headers` before the first GPUI build, so M0 did not establish whether GPUI strictly needs them (to test later by removing them). Add such packages **only** if the first GPUI build reports
 that it needs them, and record which one in this section. `mold` and `just` are not
 used. Run the app natively under Hyprland and confirm it is not using XWayland
 (ADR-026).
