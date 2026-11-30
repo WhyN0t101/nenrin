@@ -107,7 +107,7 @@ struct Run {
     source_id: crate::hash::SourceId,
     params: IngestParams,
     settings: Arc<ParserSettings>,
-    bytes_read: u64,
+    source_bytes: u64,
     records_ok: u64,
     records_skipped: u64,
     chunks_ok: u64,
@@ -118,12 +118,12 @@ struct Run {
 }
 
 impl Run {
-    fn new(source_id: crate::hash::SourceId, bytes_read: u64, params: IngestParams) -> Self {
+    fn new(source_id: crate::hash::SourceId, source_bytes: u64, params: IngestParams) -> Self {
         Self {
             source_id,
             params,
             settings: Arc::new(parser_settings()),
-            bytes_read,
+            source_bytes,
             records_ok: 0,
             records_skipped: 0,
             chunks_ok: 0,
@@ -349,7 +349,7 @@ impl Run {
     }
 
     fn finish(self) -> SourceReport {
-        let slots = self.bytes_read.saturating_sub(FILE_HEADER_BYTES) / CHUNK_BYTES;
+        let slots = self.source_bytes.saturating_sub(FILE_HEADER_BYTES) / CHUNK_BYTES;
         let chunks_empty = slots.saturating_sub(self.chunks_ok + self.chunks_skipped);
         let damaged = self.chunks_skipped > 0 || self.records_skipped > 0;
         let status = if self.fatal && self.records_ok == 0 {
@@ -361,7 +361,7 @@ impl Run {
         };
         SourceReport {
             source_id: self.source_id,
-            bytes_read: self.bytes_read,
+            source_bytes: self.source_bytes,
             records_ok: self.records_ok,
             records_skipped: self.records_skipped,
             chunks_ok: self.chunks_ok,

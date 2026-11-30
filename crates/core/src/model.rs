@@ -151,7 +151,8 @@ pub enum SourceStatus {
 pub struct SourceReport {
     #[serde(serialize_with = "serialize_hex")]
     pub source_id: SourceId,
-    pub bytes_read: u64,
+    /// Size of the source file when it was fingerprinted, not bytes consumed by the parser.
+    pub source_bytes: u64,
     pub records_ok: u64,
     pub records_skipped: u64,
     pub chunks_ok: u64,
