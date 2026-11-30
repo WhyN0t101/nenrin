@@ -201,7 +201,8 @@ Parsing never returns "all or nothing". `SourceReport` carries:
 ```rust
 pub struct SourceReport {
     pub source_id: [u8; 16],
-    pub bytes_read: u64,
+    pub source_bytes: u64,        // size of the source file when it was opened
+    pub chunks_empty: u32,        // all-zero chunk slots (wiped or never used)
     pub records_ok: u64,
     pub records_skipped: u64,
     pub issues: Vec<RecordIssue>,   // capped, with counts by code
