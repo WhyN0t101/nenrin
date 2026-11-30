@@ -69,6 +69,14 @@ A and B run in parallel in separate worktrees. Then: merge both into `integrate/
 
 - [ ] Per-file origin of the `omerbenamram/evtx` samples is undocumented (accepted for private use).
 - [ ] Windows run of the GPUI spike is manual and later; CI only compiles it.
+- [ ] **Truncated EVTX reported as complete (medium, found by audit 2, pre-existing).** A file cut inside a chunk yields no skipped-chunk count and no issue, and the status stays `Complete`. Add a partial-last-chunk issue and a `Partial` status, with a hostile test. First task of the store round for the core agent.
+- [ ] `chunks_empty` is reported for files that are not EVTX at all (a garbage file shows 15 "empty" slots). Set it to 0 when the header is rejected, with a test.
+- [ ] Per-event-id user attribution (group events show the group name as `user`; the golden snapshot is provisional).
+- [ ] A test that triggers the per-chunk panic guard; a stronger fuzz loop on `security.evtx`.
+- [ ] `fetch-samples.sh`: on a hash mismatch an older copy of the file stays in `tests/samples/`; delete it on mismatch.
+- [ ] Test whether `gpui-kit`'s `assets` feature (HTTP and TLS crates) can be dropped.
+- [ ] The first run after each GPUI build is slow (p95 47 ms); cause unknown.
+- [ ] Let `integrate/**` save the CI dependency cache.
 
 ## Verification
 
