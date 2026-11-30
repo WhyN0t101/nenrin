@@ -98,6 +98,9 @@ fn parser_settings() -> ParserSettings {
     ParserSettings::new().validate_checksums(false)
 }
 
+const FILE_HEADER_BYTES: u64 = 4096;
+const CHUNK_BYTES: u64 = 65_536;
+
 struct Run {
     source_id: crate::hash::SourceId,
     params: IngestParams,
@@ -344,6 +347,8 @@ impl Run {
     }
 
     fn finish(self) -> SourceReport {
+        let slots = self.bytes_read.saturating_sub(FILE_HEADER_BYTES) / CHUNK_BYTES;
+        let chunks_empty = slots.saturating_sub(self.chunks_ok + self.chunks_skipped);
         let damaged = self.chunks_skipped > 0 || self.records_skipped > 0;
         let status = if self.fatal && self.records_ok == 0 {
             SourceStatus::Failed
@@ -359,6 +364,7 @@ impl Run {
             records_skipped: self.records_skipped,
             chunks_ok: self.chunks_ok,
             chunks_skipped: self.chunks_skipped,
+            chunks_empty,
             issues: self.issues,
             issue_counts: self.issue_counts,
             status,

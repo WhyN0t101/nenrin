@@ -156,6 +156,9 @@ pub struct SourceReport {
     pub records_skipped: u64,
     pub chunks_ok: u64,
     pub chunks_skipped: u64,
+    /// Chunk slots in the file the parser did not yield: all-zero (wiped or never used)
+    /// regions. Derived from file size minus chunks seen.
+    pub chunks_empty: u64,
     pub issues: Vec<RecordIssue>,
     pub issue_counts: std::collections::BTreeMap<IssueCode, u64>,
     pub status: SourceStatus,
