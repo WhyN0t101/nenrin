@@ -1,162 +1,112 @@
-# Nenrin — Forensic Timeline Viewer
+<p align="center"><img src="docs/logo.svg" width="112" height="112" alt="Nenrin logo"></p>
 
-> **Nenrin** (年輪, "tree rings") is a desktop forensic timeline viewer written in Rust and GPUI.
-> It ingests forensic artefacts and makes millions of events feel like a single, instantly
-> filterable timeline. **v0.1 reads EVTX only**; browser history and Plaso CSV are deferred.
+# Nenrin
 
-**Status:** architecture and delivery plan, reviewed. M0 in progress: a GPUI table spike and the EVTX core exist; no usable app yet.
-**Scope:** read [`09-review-and-v0.1-scope.md`](09-review-and-v0.1-scope.md) first. It
-overrides documents 01–08 where they disagree (EVTX-only v0.1, two crates, SHA-256,
-EVTX time semantics, platforms). Sections below describing Chromium, Plaso, `.nrn`,
-the query DSL, the parser worker, and packaging are the **long-term target**, not v0.1.
-**Targets:** Omarchy (Arch, Hyprland, native Wayland) and Windows 10/11 x64, both first-class.
-Development happens on Omarchy.
-**CI:** GitHub Actions on `windows-latest` and `ubuntu-latest` from the first commit.
+Nenrin is a forensic timeline viewer written in Rust. It reads forensic artefacts, normalises them into one event model, and lets an analyst scroll and filter millions of events quickly. Version 0.1 reads Windows Event Logs (`.evtx`) only.
 
----
+The name is Japanese. 年輪 (*nenrin*) means the annual rings of a tree: 年 is "year" and 輪 is "ring". Each ring is one period of growth, layered around the one before it, and together they record the passage of time. A timeline of artefacts is built the same way, layer on layer, from the centre outwards.
 
-## 1. What we are building
+**Status:** early development, not usable yet. A GPUI table spike (5 million rows on native Wayland) and the EVTX parsing core exist and are tested. The window that opens a real `.evtx` file is the next milestone. Do not use it on live evidence.
 
-A DFIR analyst drops a case folder onto the app. Nenrin:
+**Targets:** Omarchy (Arch, Hyprland, native Wayland) and Windows 10/11 x64. CI builds and tests both on every push.
 
-1. Detects and parses Windows Event Logs (`.evtx`), Chromium browser history
-   (Chrome/Edge `History` SQLite), and Plaso/log2timeline CSV exports.
-2. Normalises every record into one canonical, provenance-bearing event schema.
-3. Builds a columnar, memory-mapped case file so reopening a 5M-event case takes
-   milliseconds, not minutes.
-4. Renders the result in a virtualised, fixed-row-height table with a
-   time-aligned density histogram, faceted filters, a query language, and a
-   provenance inspector.
-5. Exports exactly what is on screen — with the filters, source hashes, parser
-   version, and timezone used — so a finding can be defended.
+| Document | Contents |
+|---|---|
+| `docs/00-overview.md` | Vision, decisions at a glance, performance budgets, non-goals |
+| `docs/09-review-and-v0.1-scope.md` | The v0.1 scope contract, milestones, test data, development order. Read this first |
+| `docs/02-architecture.md` | Event model, store, query, ingest, UI and threading design (the long-term target) |
+| `docs/06-decisions.md` | Decision log (ADR-001 to ADR-031) |
+| `docs/03-tech-stack.md` | Crates, versions, toolchain, platform setup, disk footprint |
+| `docs/04-testing.md` | Test layers, fixtures, fuzzing, performance testing |
+| `docs/05-ci-windows.md` | GitHub Actions design and Windows specifics |
+| `docs/01-plan.md`, `docs/08-backlog.md`, `docs/07-debate.md` | Long-term plan, backlog, and the record of the design debate |
+| `docs/briefs/` | One brief per development phase |
+| `benchmarks/` | Measured results, one file per gate |
+| `AGENTS.md` | Working rules for contributors and coding agents |
 
-The design centre is **query-first, not scroll-first**. Infinite scrolling is a
-demo; analysts interrogate a timeline: "02:14–02:19 on WEB-01", "failed logons
-followed by a type-10 logon", "what touched this file". The histogram and query
-bar are therefore primary navigation; the table is the evidence view.
+## Contents
 
-### Why GPUI
+- [What it does](#what-it-does)
+- [Forensic principles](#forensic-principles)
+- [Quick start](#quick-start)
+- [Project layout](#project-layout)
+- [Development](#development)
+- [Roadmap](#roadmap)
+- [Test data](#test-data)
+- [License](#license)
 
-GPUI gives retained-mode, GPU-composited rendering with a real element tree and
-`uniform_list` virtualisation. For a dense table that must repaint at 60–120 fps
-while filters change underneath it, that is the right primitive. The risk that
-GPUI has no table widget is largely removed by **`gpui-kit` 0.12**, which ships
-`DataTable`/`TableDelegate`: virtual scrolling, fixed and resizable columns,
-sorting, row/cell selection, AccessKit roles, and headless UI integration tests.
-Nenrin uses that as the substrate and owns only the forensic-specific delegate,
-not a grid from scratch.
+## What it does
 
-This is still a bet on a young framework. Section 6 of `07-debate.md` records the
-red-team case against GPUI and the conditions under which we would change course.
+Version 0.1 is deliberately small:
 
----
+- Opens `.evtx` files and normalises each record into one event with its provenance: source hash, chunk, record id, parser version.
+- Shows the events in a virtualised table that stays smooth at millions of rows.
+- Filters by time range, event ID, channel, provider, computer, level and text.
+- Shows an inspector with the normalised fields, the provenance and the raw XML of the selected record.
 
-## 2. Document map
+Deferred, and already designed in `docs/`: browser history, Plaso CSV, a query language, an on-disk case file, a density histogram, a sandboxed parser process, a CLI and packaging.
 
-Read in this order:
+## Forensic principles
 
-| # | Document | What it answers |
-|---|----------|-----------------|
-| 00 | `README.md` (this file) | Vision, decisions at a glance, budgets |
-| 01 | [`01-plan.md`](01-plan.md) | Scope, milestones, work breakdown, risks, go/no-go gates |
-| 02 | [`02-architecture.md`](02-architecture.md) | Crates, data model, store, query engine, ingest, UI, threading |
-| 03 | [`03-tech-stack.md`](03-tech-stack.md) | Exact crates and versions, toolchain, rejected alternatives |
-| 04 | [`04-testing.md`](04-testing.md) | Test pyramid, fixtures, fuzzing, performance and UI testing |
-| 05 | [`05-ci-windows.md`](05-ci-windows.md) | GitHub Actions design, Windows runner specifics, release pipeline |
-| 06 | [`06-decisions.md`](06-decisions.md) | ADR log: every load-bearing decision and its consequences |
-| 07 | [`07-debate.md`](07-debate.md) | The 10-agent debate: positions, conflicts, resolutions, dissent |
-| 08 | [`08-backlog.md`](08-backlog.md) | Epics, user stories, acceptance criteria, build order |
-| 09 | [`09-review-and-v0.1-scope.md`](09-review-and-v0.1-scope.md) | **Review findings, v0.1 scope contract, re-baselined milestones. Read first.** |
+- **Evidence is read-only.** Input files are opened read-only. Size, modification time and SHA-256 are recorded before parsing and compared after.
+- **Time is exact.** Timestamps are stored as 64-bit nanoseconds since the Unix epoch in UTC. The original value is kept, and the source offset is recorded. Out-of-range values are flagged, never clamped. Local time is a display choice that the interface always states.
+- **Nothing is dropped silently.** A corrupt chunk or record becomes a counted issue in the report, and the rest of the file is still read.
+- **No network.** No telemetry, no update check, no account.
 
----
+## Quick start
 
-## 3. Decisions at a glance
+Requirements: [rustup](https://rustup.rs/) (the toolchain is pinned to Rust 1.100.1 by `rust-toolchain.toml`), and on Linux a Wayland or X11 session with Vulkan. On Windows, the MSVC build tools and the Windows SDK.
 
-| Area | Decision |
-|------|----------|
-| UI framework | `gpui-kit = "=0.12.0"` (re-exports GPUI, `gpui-base`, `gpui-component`), pinned exactly; `DataTable` for the grid |
-| Language / edition | Rust stable, edition 2024, MSRV pinned in `rust-toolchain.toml` |
-| Workspace | **v0.1:** `nenrin-core`, `nenrin-app`. Target: `core`, `ingest`, `store`, `query`, `parser`, `app`, `cli`, `xtask` (ADR-025) |
-| Canonical time | `i64` nanoseconds since Unix epoch, UTC; explicit precision, raw value, timezone status; range 1677–2262 with out-of-range flag |
-| Event storage | Struct-of-arrays columns, interned low-cardinality strings, message arena, `u32` row ids |
-| Indexes | Roaring bitmaps per categorical value + sorted time order + token inverted index |
-| Query engine | Hand-rolled AST → selectivity-ordered bitmap plan. No DataFusion/DuckDB/Polars |
-| Persistence | Single memory-mapped `.nrn` case file (columns, arena, indexes, manifest), atomically published |
-| Sorting | Sort permutation over row ids; columns are never physically reordered |
-| Ingest | Streaming `Source` → normaliser → sink; bounded channels; rayon over EVTX chunks |
-| Parser isolation | Separate `nenrin-parser` worker process, memory-capped; release blocker |
-| UI state | One query AST is the single source of truth; facets/chips are views of it |
-| Grid | Fixed row height, frozen time column, no inline expansion; detail in inspector |
-| Windows | MSVC toolchain, `lld-link`, embedded manifest/icon/version, portable zip + Inno Setup installer |
-| CI | `windows-latest` + `ubuntu-latest` test matrix on every PR; Linux-only fuzz/bench nightly; tag-driven release |
-| Security | Read-only evidence, no network, no telemetry, bounded allocation, CSV-injection-safe export |
-| Scope v1 | EVTX + Chromium history + Plaso CSV. Firefox and generic CSV presets in v1.1 |
+```bash
+git clone https://github.com/WhyN0t101/nenrin.git
+cd nenrin
+export CARGO_TARGET_DIR="$HOME/.cache/nenrin-target"   # keep build output out of the repository
+scripts/fetch-samples.sh                               # public EVTX samples, hash-verified
+cargo test -p nenrin-core
+cargo run --release -p nenrin-app -- --bench           # 5M-row table spike, prints frame times
+```
 
----
+The first build of the GPUI app takes several minutes and several gigabytes. Platform packages and the disk footprint are in `docs/03-tech-stack.md`.
 
-## 4. Budgets (the numbers the design is held to)
+## Project layout
 
-| Metric | Target | Hard fail |
-|--------|--------|-----------|
-| Cold start to interactive window | < 1.5 s | 3 s |
-| Open cached 5M-event case | < 1.0 s | 2.5 s |
-| Ingest 5M events (EVTX, 8 threads) | < 3 min | 6 min |
-| Filter keystroke → painted result (5M rows) | < 50 ms p50, 120 ms p95 | 250 ms |
-| Scroll | 60 fps at 1080p, 120 fps where display allows | any frame > 33 ms |
-| Peak RSS, 5M events, all columns | < 1.5 GB | 2.5 GB |
-| Case file size, 5M events | < 1.2 GB | 2 GB |
-| PR CI wall clock (warm) | < 15 min | 25 min |
-| Binary size, release | < 60 MB | 100 MB |
+| Path | Role |
+|------|------|
+| `crates/core` | `nenrin-core`: time, hashing, event model, EVTX source. Never depends on GPUI |
+| `crates/app` | `nenrin-app` (binary `nenrin`): the GPUI front end |
+| `tests/fixtures/evtx/` | Small committed EVTX files with a manifest |
+| `tests/samples.lock` | Pinned upstream commits and SHA-256 for the fetched samples |
+| `scripts/` | `fetch-samples.sh` |
+| `benchmarks/` | Measured results |
+| `docs/` | Design, decisions, plans, briefs, logo |
+| `.github/workflows/` | CI: format, clippy, tests on Ubuntu and Windows, `cargo-deny` |
 
-These are **targets**, not measurements: nothing has been built yet. Each gets a
-benchmark or test (see `04-testing.md`) and becomes a measured baseline at M0/M1;
-see `09-review-and-v0.1-scope.md` §5 for the re-baselined gates.
+## Development
 
----
+Gates that CI also runs:
 
-## 5. Non-goals for v1
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
 
-- Live acquisition, disk imaging, memory forensics, registry hive parsing.
-- Remote/team collaboration, server mode, case database sync.
-- Plugin SDK or scripting. (The core is a library; a CLI exists; no plugin ABI yet.)
-- macOS. The code should stay portable, but it is not a supported target.
-- Editing evidence. Nenrin is read-only by construction.
-- Full Plaso native (`.plaso`) support. v1 reads Plaso **CSV**; native storage is v2.
+Every logic change and every fix has a test that fails without it. Parser code never panics on hostile input. The rules are in `AGENTS.md`.
 
----
+## Roadmap
 
-## 6. Timeline
+| Milestone | Outcome |
+|-----------|---------|
+| M0 | Workspace and CI, GPUI table spike, EVTX core (in review) |
+| M1 | In-memory store, sorting and filters, checked against a naive scan |
+| M2 | The app: open a file, scroll, filter, inspect. This is v0.1 |
 
-> Superseded for the first build: see `09-review-and-v0.1-scope.md` §5 (M0 spikes,
-> M1 core, M2 app = v0.1). The table below is the long-term roadmap.
+The detailed order and the gates are in `docs/09-review-and-v0.1-scope.md`.
 
-| Phase | Duration | Outcome |
-|-------|----------|---------|
-| M0 — Skeleton + spikes | 1 week | Windows and Linux CI green; GPUI window on both; 5M-row `DataTable` spike measured |
-| M1 — Core + EVTX | 3 weeks | Schema, columnar store, query engine, CLI, EVTX end-to-end |
-| M2 — UI + sources | 3 weeks | Timeline UI, histogram, inspector, Chromium + Plaso, export |
-| M3 — Hardening | 2 weeks | mmap persistence, parser worker, Windows packaging, perf pass |
-| M4 — Beta + release | 2 weeks | Fuzzing, docs, installer, signed/unsigned release candidate |
+## Test data
 
-Assumes one full-time engineer plus agent assistance. The milestone gates are
-deliberately harsh: a failed gate changes scope, not the date.
+There is no real case data. Tests use public EVTX samples, fetched at pinned commits and verified by SHA-256, and a synthetic generator for scale. Sources and licences are listed in `NOTICE`.
 
----
+## License
 
-## 7. How this plan was produced
-
-Ten specialist agents argued the design independently — GPUI internals, Rust
-performance, Windows platform, forensics domain, parsing, UX, testing, CI/CD,
-security, and a red team. Their position papers, the conflicts between them, and
-the resolutions are recorded verbatim-in-summary in [`07-debate.md`](07-debate.md).
-The ADR log in [`06-decisions.md`](06-decisions.md) is the binding output.
-
-Where the agents disagreed, the tie-breakers were:
-
-1. **Forensic correctness beats speed.** Never lose provenance to save a column.
-2. **Measure before adopting.** GPUI and the in-memory/mmap choice both have a
-   spike and a numeric gate.
-3. **The UI process never parses an untrusted byte.** Isolation is a release
-   blocker even if it slips a milestone.
-4. **Windows breakage is found on the PR, not the release.** But pixels are not
-   gated on a GPU-less runner.
+Proprietary, all rights reserved. See [LICENSE](LICENSE).
