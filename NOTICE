@@ -1,0 +1,6 @@
+Nenrin third-party notices.
+
+Test samples (added when fetched/committed; see tests/samples.lock):
+- omerbenamram/evtx samples/ (MIT or Apache-2.0), https://github.com/omerbenamram/evtx
+- mdecrevoisier/EVTX-to-MITRE-Attack (CC0-1.0), https://github.com/mdecrevoisier/EVTX-to-MITRE-Attack
+Per-file origin of the omerbenamram samples is not documented upstream.

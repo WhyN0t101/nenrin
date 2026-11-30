@@ -1,0 +1,16 @@
+[package]
+name = "nenrin-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nenrin"
+path = "src/main.rs"
+
+[dependencies]
+nenrin-core = { path = "../core" }
+
+[lints]
+workspace = true
