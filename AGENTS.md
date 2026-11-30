@@ -1,8 +1,8 @@
 # Nenrin agent rules
 
 Nenrin is a forensic timeline viewer in Rust. v0.1 reads EVTX only. Read
-`09-review-and-v0.1-scope.md` first: it overrides the other numbered docs where they
-disagree. Decisions are in `06-decisions.md` (ADR-001 to ADR-031).
+`docs/09-review-and-v0.1-scope.md` first: it overrides the other numbered docs where they
+disagree. Decisions are in `docs/06-decisions.md` (ADR-001 to ADR-031).
 
 ## Stack and layout
 
@@ -14,8 +14,9 @@ disagree. Decisions are in `06-decisions.md` (ADR-001 to ADR-031).
 | `tests/fixtures/evtx/` | small committed EVTX files and `MANIFEST.toml` |
 | `tests/samples/` | fetched samples, gitignored; `tests/samples.lock` pins them |
 | `scripts/` | `fetch-samples.sh` |
+| `docs/` | architecture, plan, decisions; start at `docs/00-overview.md` |
 | `docs/briefs/` | one brief per phase |
-| `0*-*.md`, `README.md` | architecture and plan documents |
+| `docs/logo.svg` | project logo, used by the README |
 
 Update this table in the same commit as any module change.
 
