@@ -77,7 +77,7 @@ fn ingest_leaves_a_read_only_file_unchanged() {
             .expect("mtime"),
         before_mtime
     );
-    assert_eq!(report.bytes_read, before_bytes.len() as u64);
+    assert_eq!(report.source_bytes, before_bytes.len() as u64);
 }
 
 /// Fixtures are committed with a hash; a silent edit must fail loudly.
