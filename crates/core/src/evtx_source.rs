@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use evtx::err::EvtxError;
-use evtx::{EvtxChunkData, EvtxParser, EvtxRecord, ParserSettings};
+use evtx::{EvtxChunkData, EvtxParser, EvtxRecord, HeaderFlags, ParserSettings};
 use serde_json::Value;
 
 use crate::hash::{EvidenceGuard, GuardError, HashError};
@@ -142,6 +142,7 @@ impl Run {
     }
 
     fn walk_chunks(&mut self, mut parser: EvtxParser<std::fs::File>, sink: &mut impl FnMut(Event)) {
+        self.check_file_header(&parser);
         let mut chunks = parser.chunks();
         loop {
             // Fetching a chunk reads and validates it, so it is inside the panic guard too.
@@ -165,6 +166,28 @@ impl Run {
                 Ok(chunk) => self.process_chunk(chunk, sink),
                 Err(err) => self.chunk_load_failed(&err),
             }
+        }
+    }
+
+    fn check_file_header(&mut self, parser: &EvtxParser<std::fs::File>) {
+        let header = parser.header();
+        if header.flags.contains(HeaderFlags::DIRTY) {
+            self.issue(
+                IssueSeverity::Warn,
+                IssueCode::FileDirty,
+                None,
+                None,
+                "file header is flagged dirty: the log was not closed cleanly".into(),
+            );
+        }
+        if !header.validate_checksum() {
+            self.issue(
+                IssueSeverity::Warn,
+                IssueCode::FileHeaderChecksum,
+                None,
+                None,
+                "file header checksum mismatch; parsed anyway".into(),
+            );
         }
     }
 
