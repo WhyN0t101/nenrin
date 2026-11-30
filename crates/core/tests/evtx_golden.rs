@@ -79,3 +79,28 @@ fn ingest_leaves_a_read_only_file_unchanged() {
     );
     assert_eq!(report.bytes_read, before_bytes.len() as u64);
 }
+
+/// Fixtures are committed with a hash; a silent edit must fail loudly.
+#[test]
+fn committed_fixtures_match_the_manifest() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/evtx");
+    let manifest = std::fs::read_to_string(dir.join("MANIFEST.toml")).expect("manifest");
+    let mut checked = 0;
+    let mut file = None;
+    for line in manifest.lines() {
+        let value = |key: &str| {
+            line.strip_prefix(key)
+                .and_then(|r| r.trim_start().strip_prefix('='))
+                .map(|r| r.trim().trim_matches('"').to_owned())
+        };
+        if let Some(f) = value("file") {
+            file = Some(f);
+        } else if let (Some(expected), Some(f)) = (value("sha256"), file.as_ref()) {
+            let fp = nenrin_core::hash::fingerprint_file(&dir.join(f)).expect("fingerprint");
+            assert_eq!(fp.sha256_hex(), expected, "{f}");
+            assert!(fp.size < 100_000, "{f} is too large to commit");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 2);
+}

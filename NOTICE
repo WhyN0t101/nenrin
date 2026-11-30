@@ -1,6 +1,9 @@
 Nenrin third-party notices.
 
-Test samples (added when fetched/committed; see tests/samples.lock):
-- omerbenamram/evtx samples/ (MIT or Apache-2.0), https://github.com/omerbenamram/evtx
+Test samples (see tests/samples.lock; committed fixtures are listed in
+tests/fixtures/evtx/MANIFEST.toml and are under 100 KB each):
+- omerbenamram/evtx samples/ @ 93fd7e0451 (MIT or Apache-2.0), https://github.com/omerbenamram/evtx
+  Committed: new-user-security.evtx, Application_no_crc32.evtx. The rest are fetched, not committed.
 - mdecrevoisier/EVTX-to-MITRE-Attack (CC0-1.0), https://github.com/mdecrevoisier/EVTX-to-MITRE-Attack
+  Not used or committed yet.
 Per-file origin of the omerbenamram samples is not documented upstream.
