@@ -2,3 +2,4 @@
 /tests/samples/
 .codegraph/
 *.nrn
+/.claude/
