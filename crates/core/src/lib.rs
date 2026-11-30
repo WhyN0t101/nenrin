@@ -1,5 +1,15 @@
 //! Nenrin core: event model, time, hashing, EVTX parsing, store and filters.
 //! Must never depend on GPUI (ADR-002).
+// No panic on hostile input: enforced by tool for non-test code.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )
+)]
 
 pub mod evtx_source;
 pub mod hash;

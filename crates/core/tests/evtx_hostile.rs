@@ -27,6 +27,8 @@ fn bad_chunk_magic_is_partial_success() {
     assert_eq!(report.status, SourceStatus::Partial);
     assert_eq!(report.records_ok, 301);
     assert_eq!(report.chunks_skipped, 2);
+    // 16 chunk slots: 4 parsed, 2 bad magic, 10 all-zero.
+    assert_eq!(report.chunks_empty, 10);
     assert_eq!(count(&report, IssueCode::ChunkInvalid), 2);
     assert_eq!(report.records_skipped, 1);
     assert_eq!(count(&report, IssueCode::RecordInvalid), 1);
@@ -46,6 +48,7 @@ fn dirty_log_is_flagged_and_fully_parsed() {
     assert_consistent(events.len(), &report);
     assert_eq!(report.records_ok, 14621);
     assert_eq!(report.chunks_ok, 183);
+    assert_eq!(report.chunks_empty, 10);
     assert_eq!(count(&report, IssueCode::FileDirty), 1);
 }
 
@@ -136,5 +139,33 @@ fn truncations_and_byte_flips_never_panic() {
             }
         }
         ingest_bytes(&bytes);
+    }
+}
+
+#[test]
+fn guard_error_surfaces_from_ingest_when_evidence_changes_midway() {
+    use nenrin_core::evtx_source::{IngestParams, SourceError, ingest_path};
+    use nenrin_core::hash::{Change, GuardError};
+    let Some(src) = sample("new-user-security.evtx") else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let copy = dir.path().join("evidence.evtx");
+    std::fs::copy(&src, &copy).expect("copy");
+    let mut touched = false;
+    let result = ingest_path(&copy, IngestParams::default(), |_| {
+        if !touched {
+            touched = true;
+            let mut bytes = std::fs::read(&copy).expect("read");
+            bytes.push(0);
+            std::fs::write(&copy, bytes).expect("modify");
+        }
+    });
+    assert!(touched, "sink must have run");
+    match result {
+        Err(SourceError::Guard(GuardError::Changed(c))) => {
+            assert!(c.contains(&Change::Size) && c.contains(&Change::Sha256));
+        }
+        other => panic!("expected guard error, got {other:?}"),
     }
 }
