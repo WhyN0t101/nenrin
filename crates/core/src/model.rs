@@ -123,6 +123,10 @@ pub enum IssueCode {
     RecordUnexpectedShape,
     /// File-level problem (header, unreadable input).
     FileInvalid,
+    /// File header marks the log dirty (not closed cleanly); records may be missing.
+    FileDirty,
+    /// File header checksum does not match; parsing continues.
+    FileHeaderChecksum,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
