@@ -37,6 +37,8 @@ use crate::time::{FILETIME_UNIX_EPOCH_TICKS, NS_PER_TICK, filetime_to_instant};
 pub const MAX_STORED_ISSUES: usize = 1000;
 /// Longest message built from event data, in characters.
 pub const MAX_MESSAGE_CHARS: usize = 256;
+/// Deepest `#text` / array nesting read from event data.
+pub const MAX_TEXT_DEPTH: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -446,13 +448,24 @@ fn scalar_u64(v: &Value) -> Option<u64> {
 }
 
 fn scalar_text(v: &Value) -> Option<String> {
+    scalar_text_at(v, 0)
+}
+
+/// Deeper nesting than any real event is hostile; it yields no text instead of recursing.
+fn scalar_text_at(v: &Value, depth: usize) -> Option<String> {
+    if depth > MAX_TEXT_DEPTH {
+        return None;
+    }
     let text = match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
-        Value::Object(o) => return o.get("#text").and_then(scalar_text),
+        Value::Object(o) => return o.get("#text").and_then(|t| scalar_text_at(t, depth + 1)),
         Value::Array(items) => {
-            let parts: Vec<String> = items.iter().filter_map(scalar_text).collect();
+            let parts: Vec<String> = items
+                .iter()
+                .filter_map(|i| scalar_text_at(i, depth + 1))
+                .collect();
             parts.join(",")
         }
         Value::Null => return None,
@@ -488,31 +501,35 @@ fn user_fields(data: &Value) -> (Option<String>, Option<String>) {
     }
 }
 
+fn push_pair(out: &mut String, key: Option<&str>, value: &str) {
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    if let Some(key) = key {
+        out.push_str(key);
+        out.push('=');
+    }
+    out.push_str(value);
+}
+
 /// `key=value` pairs of the event data, informative values only, cut at
-/// [`MAX_MESSAGE_CHARS`].
+/// [`MAX_MESSAGE_CHARS`]; stops reading once the limit is passed.
 fn build_message(data: &Value) -> String {
     let mut out = String::new();
-    let mut push = |key: Option<&str>, value: &str| {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        if let Some(key) = key {
-            out.push_str(key);
-            out.push('=');
-        }
-        out.push_str(value);
-    };
     match data {
         Value::Object(map) => {
             for (key, value) in map.iter().filter(|(k, _)| !k.starts_with('#')) {
+                if out.chars().count() > MAX_MESSAGE_CHARS {
+                    break;
+                }
                 if let Some(text) = informative(value) {
-                    push(Some(key), &text);
+                    push_pair(&mut out, Some(key), &text);
                 }
             }
         }
         other => {
             if let Some(text) = informative(other) {
-                push(None, &text);
+                push_pair(&mut out, None, &text);
             }
         }
     }
@@ -610,6 +627,19 @@ mod tests {
         let m = normalise(&j, 0, prov()).expect("event").message;
         assert_eq!(m.chars().count(), MAX_MESSAGE_CHARS + 1);
         assert!(m.ends_with('…'));
+    }
+
+    #[test]
+    fn nesting_beyond_the_depth_cap_yields_no_text() {
+        let nest = |depth: usize| {
+            let mut v = json!("deep");
+            for _ in 0..depth {
+                v = json!({ "#text": v });
+            }
+            v
+        };
+        assert_eq!(scalar_text(&nest(MAX_TEXT_DEPTH)).as_deref(), Some("deep"));
+        assert_eq!(scalar_text(&nest(MAX_TEXT_DEPTH + 1)), None);
     }
 
     #[test]
