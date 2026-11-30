@@ -27,6 +27,8 @@ fn bad_chunk_magic_is_partial_success() {
     assert_eq!(report.status, SourceStatus::Partial);
     assert_eq!(report.records_ok, 301);
     assert_eq!(report.chunks_skipped, 2);
+    // 16 chunk slots: 4 parsed, 2 bad magic, 10 all-zero.
+    assert_eq!(report.chunks_empty, 10);
     assert_eq!(count(&report, IssueCode::ChunkInvalid), 2);
     assert_eq!(report.records_skipped, 1);
     assert_eq!(count(&report, IssueCode::RecordInvalid), 1);
@@ -46,6 +48,7 @@ fn dirty_log_is_flagged_and_fully_parsed() {
     assert_consistent(events.len(), &report);
     assert_eq!(report.records_ok, 14621);
     assert_eq!(report.chunks_ok, 183);
+    assert_eq!(report.chunks_empty, 10);
     assert_eq!(count(&report, IssueCode::FileDirty), 1);
 }
 
