@@ -1,6 +1,7 @@
 //! Nenrin core: event model, time, hashing, EVTX parsing, store and filters.
 //! Must never depend on GPUI (ADR-002).
 
+pub mod hash;
 pub mod time;
 
 /// Crate version, shown in the app and recorded in exports.
