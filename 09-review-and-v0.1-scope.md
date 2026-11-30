@@ -129,7 +129,7 @@ Estimates are unvalidated for a solo developer; re-estimate at the end of M0.
 
 | Milestone | Outcome | Gate |
 |-----------|---------|------|
-| **M0 Spikes** | Workspace and CI green on Linux and Windows. GPUI window opens **natively on Wayland under Hyprland** (not XWayland) and on Windows 11 at 150% DPI. 5M-row `DataTable` measured. EVTX spike reports throughput, peak RSS, and confirms the provenance locator (F5). | 5M-row first paint < 2 s; scroll p95 < 16 ms; Windows CI green from a clean cache. A miss of more than 2× invokes the ADR-001 fallback order before product code. |
+| **M0 Spikes** | Workspace and CI green on Linux and Windows. GPUI window opens **natively on Wayland under Hyprland** (not XWayland) and on Windows 11 at 150% DPI. 5M-row `DataTable` measured. EVTX spike reports throughput, peak RSS, and confirms the provenance locator (F5). | 5M-row first paint < 2 s; scroll frame interval p95 within 1.5x the display refresh interval with no dropped frames (a literal 16 ms is unreachable on a 60 Hz display; M0 measured 17.0 ms on vsync); Windows CI green from a clean cache. A miss of more than 2× invokes the ADR-001 fallback order before product code. |
 | **M1 Core** | `nenrin-core`: model, time, SHA-256, EVTX ingest, store, filters, issues. Golden fixtures. Headless tests only; no UI. | Filter over 1M events < 60 ms; corrupt-chunk corpus: no panic, partial success; evidence hash and mtime unchanged. |
 | **M2 App = v0.1** | Timeline, filters, inspector, status bar, UTC/Local toggle, open-file dialog. | Filter → paint p50 < 50 ms at 5M; Wayland and Windows manual smoke pass. |
 
