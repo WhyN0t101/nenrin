@@ -104,3 +104,24 @@ fn committed_fixtures_match_the_manifest() {
     }
     assert_eq!(checked, 2);
 }
+
+/// `chunks()` walks in record order, so for this wrapped log file chunks 0..=7 come after 8
+/// and 9. The locator must be the file chunk number, not the iteration count.
+#[test]
+fn locator_is_file_chunk_number_when_iteration_order_differs() {
+    let Some((events, _)) = ingest("sample_with_a_bad_chunk_magic.evtx") else {
+        return;
+    };
+    let chunks: std::collections::BTreeSet<u32> = events
+        .iter()
+        .map(|e| e.provenance.locator.chunk_index)
+        .collect();
+    assert_eq!(chunks, [0, 7, 8, 9].into_iter().collect());
+    let first = events.first().expect("events");
+    assert_eq!(
+        first.provenance.locator.chunk_index, 8,
+        "oldest chunk first"
+    );
+    let last = events.last().expect("events");
+    assert_eq!(last.provenance.locator.chunk_index, 7);
+}
