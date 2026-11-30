@@ -1,0 +1,8 @@
+# upstream-repo  commit-sha  path  sha256  licence
+# sha256 recorded on first fetch (trust on first use); review once, then commit.
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/new-user-security.evtx - MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/security.evtx - MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/sysmon.evtx - MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/sample_with_a_bad_chunk_magic.evtx - MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/Application_no_crc32.evtx - MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/security_big_sample.evtx - MIT-OR-Apache-2.0

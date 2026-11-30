@@ -1,0 +1,73 @@
+# Nenrin agent rules
+
+Nenrin is a forensic timeline viewer in Rust. v0.1 reads EVTX only. Read
+`09-review-and-v0.1-scope.md` first: it overrides the other numbered docs where they
+disagree. Decisions are in `06-decisions.md` (ADR-001 to ADR-031).
+
+## Stack and layout
+
+| Path | Job |
+|------|-----|
+| `crates/core` | `nenrin-core`: event model, time, hashing, EVTX parsing, store, filters. **Never depends on GPUI.** |
+| `crates/app` | `nenrin-app` (binary `nenrin`): GPUI front end |
+| `tests/fixtures/evtx/` | small committed EVTX files and `MANIFEST.toml` |
+| `tests/samples/` | fetched samples, gitignored; `tests/samples.lock` pins them |
+| `scripts/` | `fetch-samples.sh` |
+| `docs/briefs/` | one brief per phase |
+| `0*-*.md`, `README.md` | architecture and plan documents |
+
+Update this table in the same commit as any module change.
+
+## Commands
+
+- Build the workspace: `cargo build --workspace`
+- Test: `cargo test --workspace` (one crate: `cargo test -p nenrin-core`; one test: `cargo test -p nenrin-core <name>`)
+- Format: `cargo fmt --all` (check: `cargo fmt --all -- --check`)
+- Lint: `cargo clippy --workspace --all-targets -- -D warnings`
+- Fetch samples: `scripts/fetch-samples.sh`
+- The toolchain is pinned to 1.100.1 by `rust-toolchain.toml`.
+- Build output goes to `$CARGO_TARGET_DIR` (`~/.cache/nenrin-target`); run
+  `export CARGO_TARGET_DIR="$HOME/.cache/nenrin-target"` in any new shell. Never create a `target/` inside the repo.
+
+## Hard rules
+
+1. Evidence is read-only. Never open an input file for writing. Record SHA-256, size and mtime before parsing and compare after (ADR-028).
+2. Timestamps are `i64` nanoseconds UTC. No `f64` for time. EVTX instants are UTC with source offset 0 (ADR-027). Out-of-range values are flagged, never clamped.
+3. No panic on hostile input. Parser code uses typed errors; per-record and per-chunk failures become counted issues.
+4. `nenrin-core` has no GPUI dependency (ADR-002).
+5. No network access, telemetry or auto-update.
+6. GPUI is pinned exactly (`gpui-kit = "=0.12.0"`). Do not change that pin or add a GPUI-family crate without asking the orchestrator.
+7. No new dependency without a one-line justification in the commit body and the orchestrator's approval. Prefer the standard library.
+8. No secrets in code or commits. No sample files over 100 KB in git.
+
+## Code standards
+
+- Do what was asked; no unrequested refactors or features. Match the surrounding code.
+- Small focused functions, early returns, descriptive names. Comments say why, not what.
+- `thiserror` in libraries, `anyhow` only in `nenrin-app`.
+- No `unwrap`, `expect` or indexing that can panic in parser and store code.
+- Every new logic path and every fix gets a test that fails without it. Tests are deterministic and import constants instead of copying them.
+- Docs move with code. Docs are in English; identifiers are in English.
+
+## Git
+
+- Branches: `type/short-description`. Commits: `TYPE: summary`, uppercase type (`ADD`, `FIX`, `UPDATE`, `REMOVE`, `REFACTOR`, `DOCS`, `TEST`, `CHORE`), imperative, at most 72 characters, one logical change each. No co-author or attribution trailers.
+- Nobody pushes to `main` after the bootstrap commit. Work goes through pull requests that the owner merges.
+- Never force-push, rewrite history or skip hooks.
+
+## Rules for agents
+
+- Read this file, the brief and the named docs before starting.
+- Stay inside your file list. For a file you do not own, send the orchestrator a one-line request.
+- Do not commit or push unless the brief says to. When the brief allows commits, commit only to your own branch and stage only your own files (`git status` first).
+- Ask before anything destructive or outward-facing.
+- Run targeted checks locally; CI is the full gate. Do not leave servers or windows running.
+- Never claim a result you did not see. Say plainly what you skipped and what you could not verify.
+- Reports go to the notes path in your brief; reply with three lines plus the path.
+
+## Definition of done
+
+- fmt, clippy (`-D warnings`) and tests pass.
+- New logic has tests; hostile-input paths have a malformed-input test.
+- Docs and the layout table above are updated.
+- The report lists commits with reasons, tests added, what was skipped and what could not be verified.
