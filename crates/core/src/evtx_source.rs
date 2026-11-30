@@ -1,0 +1,593 @@
+//! EVTX source: chunks and records of a `.evtx` file to normalised [`Event`]s.
+//!
+//! # Locator (answer to the M0 open question)
+//!
+//! `evtx 0.15.1` does give a usable chunk index per record, but not through the record:
+//! `EvtxRecord` has no chunk number. The index is `EvtxChunkData::number`, set by the parser
+//! for every chunk that `EvtxParser::chunks()` yields (the chunk's position in the file, 0
+//! based). A chunk that fails to load names its number in `EvtxError::FailedToParseChunk`.
+//! `chunks()` walks in *record order*, starting at the chunk with the oldest records, so
+//! the iteration count is not the chunk index; the locator is always taken from `number`.
+//! The parser exposes no per-record byte offset (`binxml_offset` is relative to the chunk and
+//! points into the BinXML body), so `(chunk_index, event_record_id)` is the locator (ADR-028).
+//!
+//! # Limits
+//!
+//! A record whose header timestamp is not a valid instant for `evtx` is reported by the
+//! parser as a record error and becomes a counted `RecordInvalid` issue, not an event.
+//! Parsing is single-threaded; chunk parallelism is a later round.
+
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::sync::Arc;
+
+use evtx::err::EvtxError;
+use evtx::{EvtxChunkData, EvtxParser, EvtxRecord, ParserSettings};
+use serde_json::Value;
+
+use crate::hash::{EvidenceGuard, GuardError, HashError};
+use crate::model::{
+    Event, EventFlags, IssueCode, IssueSeverity, Locator, PARSER_VERSION, Provenance, RecordIssue,
+    Severity, SourceReport, SourceStatus,
+};
+use crate::time::{FILETIME_UNIX_EPOCH_TICKS, NS_PER_TICK, filetime_to_instant};
+
+/// Issues kept in the report; `issue_counts` stays exact beyond this.
+pub const MAX_STORED_ISSUES: usize = 1000;
+/// Longest message built from event data, in characters.
+pub const MAX_MESSAGE_CHARS: usize = 256;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SourceError {
+    #[error(transparent)]
+    Hash(#[from] HashError),
+    #[error(transparent)]
+    Guard(#[from] GuardError),
+}
+
+/// Identity of one ingest, copied into every event's provenance.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IngestParams {
+    pub source_ix: u16,
+    pub ingest_run: u32,
+}
+
+/// Parses `path` read-only, sending each event to `sink`.
+///
+/// Format damage is reported in the returned [`SourceReport`]; `Err` is only for I/O failure
+/// or evidence that changed while it was being parsed.
+pub fn ingest_path(
+    path: &Path,
+    params: IngestParams,
+    mut sink: impl FnMut(Event),
+) -> Result<SourceReport, SourceError> {
+    let guard = EvidenceGuard::begin(path)?;
+    let mut run = Run::new(guard.source_id(), guard.before().size, params);
+    match EvtxParser::from_path(path) {
+        Ok(parser) => run.walk_chunks(parser, &mut sink),
+        Err(err) => run.issue(
+            IssueSeverity::Fatal,
+            IssueCode::FileInvalid,
+            None,
+            None,
+            format!("cannot open as EVTX: {err}"),
+        ),
+    }
+    guard.verify()?;
+    Ok(run.finish())
+}
+
+/// Convenience wrapper that collects every event.
+pub fn ingest_to_vec(
+    path: &Path,
+    params: IngestParams,
+) -> Result<(Vec<Event>, SourceReport), SourceError> {
+    let mut events = Vec::new();
+    let report = ingest_path(path, params, |e| events.push(e))?;
+    Ok((events, report))
+}
+
+struct Run {
+    source_id: crate::hash::SourceId,
+    params: IngestParams,
+    settings: Arc<ParserSettings>,
+    bytes_read: u64,
+    records_ok: u64,
+    records_skipped: u64,
+    chunks_ok: u64,
+    chunks_skipped: u64,
+    issues: Vec<RecordIssue>,
+    issue_counts: BTreeMap<IssueCode, u64>,
+    fatal: bool,
+}
+
+impl Run {
+    fn new(source_id: crate::hash::SourceId, bytes_read: u64, params: IngestParams) -> Self {
+        Self {
+            source_id,
+            params,
+            // Checksums are checked separately so a bad one warns instead of dropping the chunk.
+            settings: Arc::new(ParserSettings::new().validate_checksums(false)),
+            bytes_read,
+            records_ok: 0,
+            records_skipped: 0,
+            chunks_ok: 0,
+            chunks_skipped: 0,
+            issues: Vec::new(),
+            issue_counts: BTreeMap::new(),
+            fatal: false,
+        }
+    }
+
+    fn issue(
+        &mut self,
+        severity: IssueSeverity,
+        code: IssueCode,
+        chunk_index: Option<u32>,
+        event_record_id: Option<u64>,
+        message: String,
+    ) {
+        self.fatal |= severity == IssueSeverity::Fatal;
+        *self.issue_counts.entry(code).or_insert(0) += 1;
+        if self.issues.len() < MAX_STORED_ISSUES {
+            self.issues.push(RecordIssue {
+                severity,
+                code,
+                chunk_index,
+                event_record_id,
+                message,
+            });
+        }
+    }
+
+    fn walk_chunks(&mut self, mut parser: EvtxParser<std::fs::File>, sink: &mut impl FnMut(Event)) {
+        let mut chunks = parser.chunks();
+        loop {
+            // Fetching a chunk reads and validates it, so it is inside the panic guard too.
+            let next = catch_unwind(AssertUnwindSafe(|| chunks.next()));
+            let item = match next {
+                Ok(Some(item)) => item,
+                Ok(None) => return,
+                Err(_) => {
+                    // The cursor may not have advanced; stop rather than loop forever.
+                    self.issue(
+                        IssueSeverity::Fatal,
+                        IssueCode::ChunkPanic,
+                        None,
+                        None,
+                        "parser panicked while reading a chunk; remaining chunks not read".into(),
+                    );
+                    return;
+                }
+            };
+            match item {
+                Ok(chunk) => self.process_chunk(chunk, sink),
+                Err(err) => self.chunk_load_failed(&err),
+            }
+        }
+    }
+
+    fn chunk_load_failed(&mut self, err: &EvtxError) {
+        let index = match err {
+            EvtxError::FailedToParseChunk { chunk_id, .. } => u32::try_from(*chunk_id).ok(),
+            _ => None,
+        };
+        self.chunks_skipped += 1;
+        self.issue(
+            IssueSeverity::SkipChunk,
+            IssueCode::ChunkInvalid,
+            index,
+            None,
+            format!("chunk skipped: {err}; {}", error_chain(err)),
+        );
+    }
+
+    fn process_chunk(&mut self, mut chunk: EvtxChunkData, sink: &mut impl FnMut(Event)) {
+        let Some(index) = chunk.number.and_then(|n| u32::try_from(n).ok()) else {
+            self.chunks_skipped += 1;
+            self.issue(
+                IssueSeverity::SkipChunk,
+                IssueCode::ChunkInvalid,
+                None,
+                None,
+                "chunk has no usable number".into(),
+            );
+            return;
+        };
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            self.parse_chunk(index, &mut chunk, sink)
+        }));
+        match outcome {
+            Ok(()) => {}
+            Err(_) => {
+                self.chunks_skipped += 1;
+                self.issue(
+                    IssueSeverity::SkipChunk,
+                    IssueCode::ChunkPanic,
+                    Some(index),
+                    None,
+                    "parser panicked; rest of the chunk skipped".into(),
+                );
+            }
+        }
+    }
+
+    fn parse_chunk(&mut self, index: u32, chunk: &mut EvtxChunkData, sink: &mut impl FnMut(Event)) {
+        if !chunk.validate_checksum() {
+            self.issue(
+                IssueSeverity::Warn,
+                IssueCode::ChunkChecksum,
+                Some(index),
+                None,
+                "chunk checksum mismatch; parsed anyway".into(),
+            );
+        }
+        let mut parsed = match chunk.parse(self.settings.clone()) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                self.chunks_skipped += 1;
+                self.issue(
+                    IssueSeverity::SkipChunk,
+                    IssueCode::ChunkInvalid,
+                    Some(index),
+                    None,
+                    format!("chunk skipped: {err}"),
+                );
+                return;
+            }
+        };
+        self.chunks_ok += 1;
+        for record in parsed.iter() {
+            match record {
+                Ok(record) => self.process_record(index, record, sink),
+                Err(err) => {
+                    self.records_skipped += 1;
+                    self.issue(
+                        IssueSeverity::SkipRecord,
+                        IssueCode::RecordInvalid,
+                        Some(index),
+                        record_id_of(&err),
+                        format!("record skipped: {err}; {}", error_chain(&err)),
+                    );
+                }
+            }
+        }
+    }
+
+    fn process_record(
+        &mut self,
+        chunk_index: u32,
+        record: EvtxRecord<'_>,
+        sink: &mut impl FnMut(Event),
+    ) {
+        let event_record_id = record.event_record_id;
+        let recovered = record.recovered;
+        let ns = record.timestamp.as_nanosecond();
+        let json = match record.into_json_value() {
+            Ok(rendered) => rendered.data,
+            Err(err) => {
+                self.records_skipped += 1;
+                self.issue(
+                    IssueSeverity::SkipRecord,
+                    IssueCode::RecordInvalid,
+                    Some(chunk_index),
+                    Some(event_record_id),
+                    format!("record skipped: {err}; {}", error_chain(&err)),
+                );
+                return;
+            }
+        };
+        let mut flags = EventFlags::default();
+        if recovered {
+            flags.insert(EventFlags::RECOVERED);
+        }
+        let provenance = Provenance {
+            source_id: self.source_id,
+            source_ix: self.params.source_ix,
+            locator: Locator {
+                chunk_index,
+                event_record_id,
+            },
+            ingest_run: self.params.ingest_run,
+            parser_version: PARSER_VERSION,
+            flags,
+        };
+        match normalise(&json, ns, provenance) {
+            Some(event) => {
+                self.records_ok += 1;
+                sink(event);
+            }
+            None => {
+                self.records_skipped += 1;
+                self.issue(
+                    IssueSeverity::SkipRecord,
+                    IssueCode::RecordUnexpectedShape,
+                    Some(chunk_index),
+                    Some(event_record_id),
+                    "record has no Event.System object".into(),
+                );
+            }
+        }
+    }
+
+    fn finish(self) -> SourceReport {
+        let damaged = self.chunks_skipped > 0 || self.records_skipped > 0;
+        let status = if self.fatal && self.records_ok == 0 {
+            SourceStatus::Failed
+        } else if damaged || self.fatal {
+            SourceStatus::Partial
+        } else {
+            SourceStatus::Complete
+        };
+        SourceReport {
+            source_id: self.source_id,
+            bytes_read: self.bytes_read,
+            records_ok: self.records_ok,
+            records_skipped: self.records_skipped,
+            chunks_ok: self.chunks_ok,
+            chunks_skipped: self.chunks_skipped,
+            issues: self.issues,
+            issue_counts: self.issue_counts,
+            status,
+        }
+    }
+}
+
+fn record_id_of(err: &EvtxError) -> Option<u64> {
+    match err {
+        EvtxError::FailedToParseRecord { record_id, .. } => Some(*record_id),
+        _ => None,
+    }
+}
+
+fn error_chain(err: &dyn std::error::Error) -> String {
+    let mut parts = Vec::new();
+    let mut cur = err.source();
+    while let Some(e) = cur {
+        parts.push(e.to_string());
+        cur = e.source();
+    }
+    parts.join(": ")
+}
+
+/// Builds an [`Event`] from a record's JSON rendering. `None` when `Event.System` is missing.
+fn normalise(json: &Value, timestamp_ns: i128, provenance: Provenance) -> Option<Event> {
+    let event = json.get("Event")?;
+    let system = event.get("System")?.as_object()?;
+    let level = system
+        .get("Level")
+        .and_then(scalar_u64)
+        .and_then(|l| u8::try_from(l).ok());
+    let data = event.get("EventData").or_else(|| user_data(event));
+    let (user, domain) = data.map(user_fields).unwrap_or_default();
+    let ts_raw = timestamp_to_filetime(timestamp_ns);
+    Some(Event {
+        ts: filetime_to_instant(ts_raw),
+        ts_raw,
+        tz_offset_min: Some(0),
+        event_code: system
+            .get("EventID")
+            .and_then(scalar_u64)
+            .and_then(|c| u32::try_from(c).ok()),
+        provider: system
+            .get("Provider")
+            .and_then(|p| p.get("#attributes"))
+            .and_then(|a| a.get("Name"))
+            .and_then(scalar_text),
+        channel: system.get("Channel").and_then(scalar_text),
+        host: system.get("Computer").and_then(scalar_text),
+        user,
+        domain,
+        level,
+        severity: Severity::from_evtx_level(level),
+        message: data.map(build_message).unwrap_or_default(),
+        provenance,
+    })
+}
+
+/// FILETIME ticks of an instant; 0 (the "no time" sentinel) if it does not fit a `u64`.
+fn timestamp_to_filetime(ns: i128) -> u64 {
+    let ticks = ns.div_euclid(i128::from(NS_PER_TICK)) + i128::from(FILETIME_UNIX_EPOCH_TICKS);
+    u64::try_from(ticks).unwrap_or(0)
+}
+
+/// `UserData` holds one wrapper element whose children are the data fields.
+fn user_data(event: &Value) -> Option<&Value> {
+    event.get("UserData")?.as_object()?.values().next()
+}
+
+fn scalar_u64(v: &Value) -> Option<u64> {
+    match v {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.trim().parse().ok(),
+        // `<EventID Qualifiers="..">7036</EventID>` renders as an object.
+        Value::Object(o) => o.get("#text").and_then(scalar_u64),
+        _ => None,
+    }
+}
+
+fn scalar_text(v: &Value) -> Option<String> {
+    let text = match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Object(o) => return o.get("#text").and_then(scalar_text),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().filter_map(scalar_text).collect();
+            parts.join(",")
+        }
+        Value::Null => return None,
+    };
+    // Event data may hold newlines and tabs; the message is one line.
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
+/// A value that carries information: not empty and not the Windows "-" placeholder.
+fn informative(v: &Value) -> Option<String> {
+    scalar_text(v).filter(|t| t != "-")
+}
+
+/// Account heuristic: the target account (who logged on) before the subject (who asked),
+/// then Sysmon's `DOMAIN\user`.
+fn user_fields(data: &Value) -> (Option<String>, Option<String>) {
+    let field = |key: &str| data.get(key).and_then(informative);
+    for (user_key, domain_key) in [
+        ("TargetUserName", "TargetDomainName"),
+        ("SubjectUserName", "SubjectDomainName"),
+    ] {
+        if let Some(user) = field(user_key) {
+            return (Some(user), field(domain_key));
+        }
+    }
+    match field("User") {
+        Some(full) => match full.split_once('\\') {
+            Some((domain, user)) => (Some(user.to_owned()), Some(domain.to_owned())),
+            None => (Some(full), None),
+        },
+        None => (None, None),
+    }
+}
+
+/// `key=value` pairs of the event data, informative values only, cut at
+/// [`MAX_MESSAGE_CHARS`].
+fn build_message(data: &Value) -> String {
+    let mut out = String::new();
+    let mut push = |key: Option<&str>, value: &str| {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if let Some(key) = key {
+            out.push_str(key);
+            out.push('=');
+        }
+        out.push_str(value);
+    };
+    match data {
+        Value::Object(map) => {
+            for (key, value) in map.iter().filter(|(k, _)| !k.starts_with('#')) {
+                if let Some(text) = informative(value) {
+                    push(Some(key), &text);
+                }
+            }
+        }
+        other => {
+            if let Some(text) = informative(other) {
+                push(None, &text);
+            }
+        }
+    }
+    truncate_chars(out, MAX_MESSAGE_CHARS)
+}
+
+fn truncate_chars(s: String, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}…", s.get(..cut).unwrap_or_default()),
+        None => s,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn prov() -> Provenance {
+        Provenance {
+            source_id: [0; 16],
+            source_ix: 0,
+            locator: Locator {
+                chunk_index: 0,
+                event_record_id: 1,
+            },
+            ingest_run: 0,
+            parser_version: PARSER_VERSION,
+            flags: EventFlags::default(),
+        }
+    }
+
+    fn unix_epoch_ns() -> i128 {
+        0
+    }
+
+    #[test]
+    fn normalises_a_logon_event() {
+        let j = json!({"Event": {
+            "System": {
+                "Provider": {"#attributes": {"Name": "Microsoft-Windows-Security-Auditing"}},
+                "EventID": 4624, "Level": 0, "Channel": "Security", "Computer": "HOST1"},
+            "EventData": {
+                "SubjectUserName": "HOST1$", "TargetUserName": "alice",
+                "TargetDomainName": "CORP", "LogonType": 3, "IpAddress": "-"}}});
+        let e = normalise(&j, unix_epoch_ns(), prov()).expect("event");
+        assert_eq!(e.event_code, Some(4624));
+        assert_eq!(
+            e.provider.as_deref(),
+            Some("Microsoft-Windows-Security-Auditing")
+        );
+        assert_eq!(e.channel.as_deref(), Some("Security"));
+        assert_eq!(e.host.as_deref(), Some("HOST1"));
+        assert_eq!(e.user.as_deref(), Some("alice"));
+        assert_eq!(e.domain.as_deref(), Some("CORP"));
+        assert_eq!(e.ts.ts_utc_ns, 0);
+        assert_eq!(e.ts_raw, FILETIME_UNIX_EPOCH_TICKS);
+        assert_eq!(e.tz_offset_min, Some(0));
+        assert_eq!(
+            e.message,
+            "SubjectUserName=HOST1$ TargetUserName=alice TargetDomainName=CORP LogonType=3"
+        );
+    }
+
+    #[test]
+    fn event_id_with_qualifiers_and_sysmon_user() {
+        let j = json!({"Event": {
+            "System": {"EventID": {"#attributes": {"Qualifiers": 16384}, "#text": 7036},
+                       "Level": 4},
+            "EventData": {"User": "NT AUTHORITY\\SYSTEM"}}});
+        let e = normalise(&j, unix_epoch_ns(), prov()).expect("event");
+        assert_eq!(e.event_code, Some(7036));
+        assert_eq!(e.user.as_deref(), Some("SYSTEM"));
+        assert_eq!(e.domain.as_deref(), Some("NT AUTHORITY"));
+        assert_eq!(e.severity, Severity::Info);
+    }
+
+    #[test]
+    fn unnamed_data_and_user_data_become_message() {
+        let a = json!({"Event": {"System": {"EventID": 1},
+            "EventData": {"Data": ["one", "two"]}}});
+        assert_eq!(
+            normalise(&a, 0, prov()).expect("event").message,
+            "Data=one,two"
+        );
+        let b = json!({"Event": {"System": {"EventID": 1},
+            "UserData": {"Wrapper": {"A": "x", "B": null}}}});
+        assert_eq!(normalise(&b, 0, prov()).expect("event").message, "A=x");
+    }
+
+    #[test]
+    fn long_message_is_truncated_on_a_char_boundary() {
+        let long = "é".repeat(MAX_MESSAGE_CHARS * 2);
+        let j = json!({"Event": {"System": {"EventID": 1}, "EventData": {"K": long}}});
+        let m = normalise(&j, 0, prov()).expect("event").message;
+        assert_eq!(m.chars().count(), MAX_MESSAGE_CHARS + 1);
+        assert!(m.ends_with('…'));
+    }
+
+    #[test]
+    fn missing_system_is_none() {
+        assert!(normalise(&json!({"Event": {}}), 0, prov()).is_none());
+        assert!(normalise(&json!([]), 0, prov()).is_none());
+    }
+
+    #[test]
+    fn timestamp_round_trips_through_ticks() {
+        let ns = 1_467_998_000_000_000_600_i128;
+        let ticks = timestamp_to_filetime(ns);
+        assert_eq!(
+            filetime_to_instant(ticks).ts_utc_ns,
+            i64::try_from(ns).expect("fits")
+        );
+        assert_eq!(timestamp_to_filetime(i128::MIN), 0);
+    }
+}
