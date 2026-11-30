@@ -673,3 +673,12 @@ Tests needing a missing sample skip locally and fail in CI.
 
 **Reopen if.** The project is distributed, or a sample's licence is found to
 forbid use.
+
+---
+
+## Amendment (2026-11-30) — M0 audit
+
+- **ADR-027, limitation.** `evtx 0.15.1` rejects a record whose header FILETIME lies beyond year 9999, so such a record is a counted skipped record, not an event with `ts_status=out_of_range`. `OutOfRange` is reachable only for years 2262 to 9999. Accepted for v0.1; revisit with an own header read.
+- **ADR-029, dependency note.** `gpui-kit`'s `assets` feature pulls an HTTP and TLS stack (`hyper`, `rustls`, `ring`, `tokio`). Nenrin calls none of it, but it conflicts in spirit with the no-network rule. To test later whether the `assets` feature can be dropped; not measured.
+- **Licence allowlist.** `0BSD` added to `deny.toml` (permissive; required by `enum-iterator` through `gpui-component`).
+- **Sample lock.** CI runs `fetch-samples.sh --strict`; a `-` hash fails the job.

@@ -101,7 +101,7 @@ gpui-kit = { version = "=0.12.0", features = ["test-support"] }
 
 | Crate | Version | Features | Why |
 |-------|---------|----------|-----|
-| `evtx` | `0.15.1` | — | The only maintained EVTX parser; chunk API, no shell-out |
+| `evtx` | `0.15.1` | `default-features=false`, `multithreading` | The only maintained EVTX parser; chunk API, no shell-out. `serde_json` is used with `preserve_order` for stable field order |
 | `csv` | `1.4` | — | Plaso CSV, RFC 4180, `ByteRecord` |
 | `rusqlite` | `0.43` | `bundled`, `limits` | Chromium/Firefox history; bundled SQLite pins the engine on both OSes |
 | `encoding_rs` | `0.8` | — | BOM/UTF-16/cp1252 fallback for CSV and text fields |
