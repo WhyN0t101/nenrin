@@ -37,6 +37,8 @@ use crate::time::{FILETIME_UNIX_EPOCH_TICKS, NS_PER_TICK, filetime_to_instant};
 pub const MAX_STORED_ISSUES: usize = 1000;
 /// Longest message built from event data, in characters.
 pub const MAX_MESSAGE_CHARS: usize = 256;
+/// Deepest `#text` / array nesting read from event data.
+pub const MAX_TEXT_DEPTH: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -57,6 +59,9 @@ pub struct IngestParams {
 ///
 /// Format damage is reported in the returned [`SourceReport`]; `Err` is only for I/O failure
 /// or evidence that changed while it was being parsed.
+///
+/// On `Err` the sink may already have received events from a file that changed under the
+/// parser; the caller must discard everything it collected from this call.
 pub fn ingest_path(
     path: &Path,
     params: IngestParams,
@@ -64,7 +69,7 @@ pub fn ingest_path(
 ) -> Result<SourceReport, SourceError> {
     let guard = EvidenceGuard::begin(path)?;
     let mut run = Run::new(guard.source_id(), guard.before().size, params);
-    match EvtxParser::from_path(path) {
+    match EvtxParser::from_path(path).map(|p| p.with_configuration(parser_settings())) {
         Ok(parser) => run.walk_chunks(parser, &mut sink),
         Err(err) => run.issue(
             IssueSeverity::Fatal,
@@ -88,11 +93,21 @@ pub fn ingest_to_vec(
     Ok((events, report))
 }
 
+/// Checksums are not enforced by the parser: a bad one would drop the whole chunk when
+/// loading it. `parse_chunk` checks them itself and warns instead. This must reach the parser
+/// through `with_configuration`; `chunk.parse` ignores the setting.
+fn parser_settings() -> ParserSettings {
+    ParserSettings::new().validate_checksums(false)
+}
+
+const FILE_HEADER_BYTES: u64 = 4096;
+const CHUNK_BYTES: u64 = 65_536;
+
 struct Run {
     source_id: crate::hash::SourceId,
     params: IngestParams,
     settings: Arc<ParserSettings>,
-    bytes_read: u64,
+    source_bytes: u64,
     records_ok: u64,
     records_skipped: u64,
     chunks_ok: u64,
@@ -103,13 +118,12 @@ struct Run {
 }
 
 impl Run {
-    fn new(source_id: crate::hash::SourceId, bytes_read: u64, params: IngestParams) -> Self {
+    fn new(source_id: crate::hash::SourceId, source_bytes: u64, params: IngestParams) -> Self {
         Self {
             source_id,
             params,
-            // Checksums are checked separately so a bad one warns instead of dropping the chunk.
-            settings: Arc::new(ParserSettings::new().validate_checksums(false)),
-            bytes_read,
+            settings: Arc::new(parser_settings()),
+            source_bytes,
             records_ok: 0,
             records_skipped: 0,
             chunks_ok: 0,
@@ -335,6 +349,8 @@ impl Run {
     }
 
     fn finish(self) -> SourceReport {
+        let slots = self.source_bytes.saturating_sub(FILE_HEADER_BYTES) / CHUNK_BYTES;
+        let chunks_empty = slots.saturating_sub(self.chunks_ok + self.chunks_skipped);
         let damaged = self.chunks_skipped > 0 || self.records_skipped > 0;
         let status = if self.fatal && self.records_ok == 0 {
             SourceStatus::Failed
@@ -345,11 +361,12 @@ impl Run {
         };
         SourceReport {
             source_id: self.source_id,
-            bytes_read: self.bytes_read,
+            source_bytes: self.source_bytes,
             records_ok: self.records_ok,
             records_skipped: self.records_skipped,
             chunks_ok: self.chunks_ok,
             chunks_skipped: self.chunks_skipped,
+            chunks_empty,
             issues: self.issues,
             issue_counts: self.issue_counts,
             status,
@@ -431,13 +448,24 @@ fn scalar_u64(v: &Value) -> Option<u64> {
 }
 
 fn scalar_text(v: &Value) -> Option<String> {
+    scalar_text_at(v, 0)
+}
+
+/// Deeper nesting than any real event is hostile; it yields no text instead of recursing.
+fn scalar_text_at(v: &Value, depth: usize) -> Option<String> {
+    if depth > MAX_TEXT_DEPTH {
+        return None;
+    }
     let text = match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
-        Value::Object(o) => return o.get("#text").and_then(scalar_text),
+        Value::Object(o) => return o.get("#text").and_then(|t| scalar_text_at(t, depth + 1)),
         Value::Array(items) => {
-            let parts: Vec<String> = items.iter().filter_map(scalar_text).collect();
+            let parts: Vec<String> = items
+                .iter()
+                .filter_map(|i| scalar_text_at(i, depth + 1))
+                .collect();
             parts.join(",")
         }
         Value::Null => return None,
@@ -473,31 +501,35 @@ fn user_fields(data: &Value) -> (Option<String>, Option<String>) {
     }
 }
 
+fn push_pair(out: &mut String, key: Option<&str>, value: &str) {
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    if let Some(key) = key {
+        out.push_str(key);
+        out.push('=');
+    }
+    out.push_str(value);
+}
+
 /// `key=value` pairs of the event data, informative values only, cut at
-/// [`MAX_MESSAGE_CHARS`].
+/// [`MAX_MESSAGE_CHARS`]; stops reading once the limit is passed.
 fn build_message(data: &Value) -> String {
     let mut out = String::new();
-    let mut push = |key: Option<&str>, value: &str| {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        if let Some(key) = key {
-            out.push_str(key);
-            out.push('=');
-        }
-        out.push_str(value);
-    };
     match data {
         Value::Object(map) => {
             for (key, value) in map.iter().filter(|(k, _)| !k.starts_with('#')) {
+                if out.chars().count() > MAX_MESSAGE_CHARS {
+                    break;
+                }
                 if let Some(text) = informative(value) {
-                    push(Some(key), &text);
+                    push_pair(&mut out, Some(key), &text);
                 }
             }
         }
         other => {
             if let Some(text) = informative(other) {
-                push(None, &text);
+                push_pair(&mut out, None, &text);
             }
         }
     }
@@ -595,6 +627,19 @@ mod tests {
         let m = normalise(&j, 0, prov()).expect("event").message;
         assert_eq!(m.chars().count(), MAX_MESSAGE_CHARS + 1);
         assert!(m.ends_with('…'));
+    }
+
+    #[test]
+    fn nesting_beyond_the_depth_cap_yields_no_text() {
+        let nest = |depth: usize| {
+            let mut v = json!("deep");
+            for _ in 0..depth {
+                v = json!({ "#text": v });
+            }
+            v
+        };
+        assert_eq!(scalar_text(&nest(MAX_TEXT_DEPTH)).as_deref(), Some("deep"));
+        assert_eq!(scalar_text(&nest(MAX_TEXT_DEPTH + 1)), None);
     }
 
     #[test]
