@@ -138,3 +138,31 @@ fn truncations_and_byte_flips_never_panic() {
         ingest_bytes(&bytes);
     }
 }
+
+#[test]
+fn guard_error_surfaces_from_ingest_when_evidence_changes_midway() {
+    use nenrin_core::evtx_source::{IngestParams, SourceError, ingest_path};
+    use nenrin_core::hash::{Change, GuardError};
+    let Some(src) = sample("new-user-security.evtx") else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let copy = dir.path().join("evidence.evtx");
+    std::fs::copy(&src, &copy).expect("copy");
+    let mut touched = false;
+    let result = ingest_path(&copy, IngestParams::default(), |_| {
+        if !touched {
+            touched = true;
+            let mut bytes = std::fs::read(&copy).expect("read");
+            bytes.push(0);
+            std::fs::write(&copy, bytes).expect("modify");
+        }
+    });
+    assert!(touched, "sink must have run");
+    match result {
+        Err(SourceError::Guard(GuardError::Changed(c))) => {
+            assert!(c.contains(&Change::Size) && c.contains(&Change::Sha256));
+        }
+        other => panic!("expected guard error, got {other:?}"),
+    }
+}
