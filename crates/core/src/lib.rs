@@ -1,6 +1,7 @@
 //! Nenrin core: event model, time, hashing, EVTX parsing, store and filters.
 //! Must never depend on GPUI (ADR-002).
 
+pub mod evtx_source;
 pub mod hash;
 pub mod model;
 pub mod time;

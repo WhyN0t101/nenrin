@@ -115,6 +115,8 @@ pub enum IssueCode {
     ChunkInvalid,
     /// Parsing a chunk panicked; the chunk was skipped.
     ChunkPanic,
+    /// Chunk checksum does not match; the chunk is still parsed.
+    ChunkChecksum,
     /// A record header or body could not be parsed.
     RecordInvalid,
     /// A record's XML/JSON rendering lacked the expected structure.
