@@ -1,8 +1,11 @@
 # upstream-repo  commit-sha  path  sha256  licence
 # sha256 recorded on first fetch (trust on first use); review once, then commit.
-omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/new-user-security.evtx - MIT-OR-Apache-2.0
-omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/security.evtx - MIT-OR-Apache-2.0
-omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/sysmon.evtx - MIT-OR-Apache-2.0
-omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/sample_with_a_bad_chunk_magic.evtx - MIT-OR-Apache-2.0
-omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/Application_no_crc32.evtx - MIT-OR-Apache-2.0
-omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/security_big_sample.evtx - MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/new-user-security.evtx 6f9fe51d0a5dec63dc68f819e23bc14da5db0b75db4a68dfdf6b39f02868a379 MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/security.evtx 5f29a03cf8c1b4bfbd82c4074ccc81ecfe85d7ee15375afc352ed5025c9a4d8d MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/sysmon.evtx e1817fd7241ad2b5b9660e179adec878d157f1fa25333e52aef263c69bcd970b MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/sample_with_a_bad_chunk_magic.evtx 456d7645be38a8f72e9c9eb6c4fe42eac9c83d6ad34a9d039616af205e3bdc6f MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/Application_no_crc32.evtx 2b128dc61812123a34ab2808502c6d48a0db6018e6b21bfb4f0be12d6dad2596 MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/security_big_sample.evtx b3f8498d8a99740f7381518fd332cbb67c0bfed0a5b4320d407e485b3ee682fb MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/2-system-Security-dirty.evtx 0d4b19d89a5cba2766d6ac7e008c0673087a8e2dc731f7969345cc4d45277c76 MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/security_bad_string_cache.evtx 68defed16bd81d2042abcf304b797c4076aa38449a0f16a5498d7b868338b309 MIT-OR-Apache-2.0
+omerbenamram/evtx 93fd7e045150be88243761d6eed372c2cfc09666 samples/sample-with-zero-data-size-event.evtx bf700b55dc45c81063c078b95b9c5af6a74e2434b0707aeefeef5405813e0fdd MIT-OR-Apache-2.0
