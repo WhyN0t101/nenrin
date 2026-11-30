@@ -77,3 +77,17 @@ Local: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- 
 ## Done when
 
 Every item above is done or deferred with a reason; gates are green; A's numbers are in `benchmarks/m0-table.md`; B's report lists the answer on the chunk locator and the throughput; neither agent left a process running.
+
+## Round 2 (after audit 1): fixes for the core agent
+
+Files owned: `crates/core/**`, `tests/fixtures/**`, `tests/samples.lock`. Test first; each fix gets a test that fails when the fix is reverted.
+
+1. Ingest-level evidence guard test: a sink that modifies a temp copy mid-ingest must produce the guard's `Changed` error from `ingest_path`. Document that events already delivered to the sink must be discarded by the caller when `Err` is returned.
+2. Locator test that distinguishes the file chunk number from the enumeration index, using `sample_with_a_bad_chunk_magic.evtx` (file chunks 0 and 7 are valid but iterated after chunks 8 and 9; events from file chunk 0 must carry `chunk_index == 0`).
+3. Remove or relocate the dead `validate_checksums(false)` setting (set it through `EvtxParser::with_configuration` if it is meant to take effect), with the comment corrected.
+4. Enforce the no-panic rule by tool: deny `clippy::unwrap_used`, `clippy::expect_used`, `clippy::indexing_slicing` and `clippy::panic` for non-test code in `nenrin-core` (for example `#![cfg_attr(not(test), deny(...))]` in `lib.rs`), and fix whatever it reports.
+5. Count all-zero chunks in `SourceReport` (`chunks_empty`), computed from the file size and the chunks seen.
+6. Cap the recursion depth of `scalar_text` and stop `build_message` early once the limit is reached.
+7. Rename `SourceReport.bytes_read` to `source_bytes`.
+
+Deferred to the store round: the per-event-id user heuristic (group events such as 4728 and 4732 currently show the group name as the user in the golden snapshot; the snapshot must be treated as provisional), a test that triggers the panic guard, a stronger fuzz loop.
