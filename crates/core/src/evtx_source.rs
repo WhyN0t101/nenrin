@@ -67,7 +67,7 @@ pub fn ingest_path(
 ) -> Result<SourceReport, SourceError> {
     let guard = EvidenceGuard::begin(path)?;
     let mut run = Run::new(guard.source_id(), guard.before().size, params);
-    match EvtxParser::from_path(path) {
+    match EvtxParser::from_path(path).map(|p| p.with_configuration(parser_settings())) {
         Ok(parser) => run.walk_chunks(parser, &mut sink),
         Err(err) => run.issue(
             IssueSeverity::Fatal,
@@ -91,6 +91,13 @@ pub fn ingest_to_vec(
     Ok((events, report))
 }
 
+/// Checksums are not enforced by the parser: a bad one would drop the whole chunk when
+/// loading it. `parse_chunk` checks them itself and warns instead. This must reach the parser
+/// through `with_configuration`; `chunk.parse` ignores the setting.
+fn parser_settings() -> ParserSettings {
+    ParserSettings::new().validate_checksums(false)
+}
+
 struct Run {
     source_id: crate::hash::SourceId,
     params: IngestParams,
@@ -110,8 +117,7 @@ impl Run {
         Self {
             source_id,
             params,
-            // Checksums are checked separately so a bad one warns instead of dropping the chunk.
-            settings: Arc::new(ParserSettings::new().validate_checksums(false)),
+            settings: Arc::new(parser_settings()),
             bytes_read,
             records_ok: 0,
             records_skipped: 0,
