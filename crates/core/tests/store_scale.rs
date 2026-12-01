@@ -1,0 +1,122 @@
+//! Scale benchmarks at 1M and 5M rows. Run on an idle machine:
+//! `cargo test -p nenrin-core --release --test store_scale -- --ignored --nocapture`
+//!
+//! `security_big_sample.evtx` is parsed once; its events are replicated with a distinct
+//! `source_ix` per copy and timestamps shifted by one sample span per copy.
+
+mod common;
+
+use std::time::Instant;
+
+use common::sample;
+use nenrin_core::evtx_source::{IngestParams, ingest_to_vec};
+use nenrin_core::filter::Filter;
+use nenrin_core::model::Event;
+use nenrin_core::store::{Store, StoreBuilder};
+use nenrin_core::time::TsStatus;
+
+const READINGS: usize = 3;
+
+/// Peak resident set (`VmHWM`) in MiB; Linux only.
+fn peak_rss_mib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kib: u64 = status
+        .lines()
+        .find(|l| l.starts_with("VmHWM:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some(kib / 1024)
+}
+
+fn time_span(events: &[Event]) -> (i64, i64) {
+    let known = events.iter().filter(|e| e.ts.status == TsStatus::Ok);
+    let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+    for e in known {
+        lo = lo.min(e.ts.ts_utc_ns);
+        hi = hi.max(e.ts.ts_utc_ns);
+    }
+    (lo, hi)
+}
+
+fn replicate(base: &[Event], rows: usize) -> Store {
+    let (lo, hi) = time_span(base);
+    let span = hi - lo + 1;
+    let per_copy: usize = base.iter().map(|e| e.message.len()).sum();
+    let mut builder = if std::env::var_os("NO_RESERVE").is_some() {
+        StoreBuilder::new()
+    } else {
+        StoreBuilder::with_capacity(rows, per_copy * rows.div_ceil(base.len()))
+    };
+    let mut scratch = base[0].clone();
+    for copy in 0..rows.div_ceil(base.len()) {
+        for e in base {
+            if builder.len() == rows {
+                break;
+            }
+            scratch.clone_from(e);
+            if scratch.ts.status == TsStatus::Ok {
+                scratch.ts.ts_utc_ns += span * copy as i64;
+            }
+            scratch.provenance.source_ix = (copy % usize::from(u16::MAX)) as u16;
+            builder.push(&scratch).expect("push");
+        }
+    }
+    builder.build()
+}
+
+fn bench(label: &str, rows: usize, mut run: impl FnMut() -> usize) {
+    let mut ms = Vec::new();
+    let mut hits = 0;
+    for _ in 0..READINGS {
+        let t = Instant::now();
+        hits = run();
+        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    println!("rows={rows} {label}: hits={hits} ms={ms:.1?}");
+}
+
+#[test]
+#[ignore = "benchmark; run explicitly in release mode on an idle machine"]
+fn store_scale() {
+    let Some(path) = sample("security_big_sample.evtx") else {
+        return;
+    };
+    let (base, report) = ingest_to_vec(&path, IngestParams::default()).expect("ingest");
+    println!("base events={} status={:?}", base.len(), report.status);
+    let (lo, hi) = time_span(&base);
+    for rows in [1_000_000, 5_000_000] {
+        let t = Instant::now();
+        let store = replicate(&base, rows);
+        println!(
+            "rows={rows} build_ms={:.0} peak_rss_mib={:?}",
+            t.elapsed().as_secs_f64() * 1000.0,
+            peak_rss_mib()
+        );
+        let span = (hi - lo + 1) * (rows.div_ceil(base.len()) as i64);
+        let mid = lo + span / 2;
+        let facet = Filter {
+            event_codes: vec![4624],
+            ..Filter::default()
+        };
+        let combined = Filter {
+            event_codes: vec![4624, 4625],
+            channels: vec!["Security".into()],
+            time_range: Some((mid, mid + span / 10)),
+            ..Filter::default()
+        };
+        let text = Filter {
+            text: Some("administrator".into()),
+            ..Filter::default()
+        };
+        bench("one facet (event 4624)", rows, || {
+            store.filter(&facet).count()
+        });
+        bench("facets + time range", rows, || {
+            store.filter(&combined).count()
+        });
+        bench("text 'administrator'", rows, || store.filter(&text).count());
+        drop(store);
+    }
+}
