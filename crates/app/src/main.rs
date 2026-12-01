@@ -12,7 +12,10 @@ mod shell;
 mod table;
 mod theme;
 
-use std::{process::ExitCode, time::Instant};
+use std::{
+    process::ExitCode,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
     AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
@@ -108,10 +111,25 @@ fn main() -> ExitCode {
                 });
             }
             if cli.bench {
-                let Some(table) = view.read(cx).table(cx) else {
-                    return;
-                };
-                bench::start(window, table, started, backend, cli.out.clone(), cx);
+                // With files, the table appears once the load ends; the bench starts then, so its
+                // first-paint figure covers load plus the first frame.
+                let out = cli.out.clone();
+                cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                        let started_bench = cx.update(|cx| {
+                            let table = view.read(cx).table(cx)?;
+                            bench::start(window, table, started, backend, out.clone(), cx);
+                            Some(())
+                        });
+                        if started_bench.is_some() {
+                            return;
+                        }
+                    }
+                })
+                .detach();
             }
         });
     if bench::watchdog_fired() {
