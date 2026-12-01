@@ -1,0 +1,36 @@
+# Bundled fonts. Only the weights the UI uses. Licence texts sit beside the fonts.
+# Source: official upstream GitHub release archives; the archive hashes are of the
+# downloaded .zip, the file hashes of the extracted .ttf.
+
+[[family]]
+name = "JetBrains Mono"
+role = "data (table cells, timestamps, messages)"
+upstream = "https://github.com/JetBrains/JetBrainsMono"
+tag = "v2.304"
+archive = "JetBrainsMono-2.304.zip"
+archive_sha256 = "6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf"
+licence = "OFL-1.1"
+licence_file = "OFL-JetBrainsMono.txt"
+copyright = "Copyright 2020 The JetBrains Mono Project Authors"
+files = [
+  { path = "JetBrainsMono-Regular.ttf", sha256 = "a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f" },
+  { path = "JetBrainsMono-Medium.ttf", sha256 = "31c92d01a8a08528b718a43addf0ad3df0af2ca4b7b3290a452f70f358e14d3d" },
+  { path = "JetBrainsMono-Bold.ttf", sha256 = "5590990c82e097397517f275f430af4546e1c45cff408bde4255dad142479dcb" },
+]
+
+[[family]]
+name = "Inter"
+role = "interface (labels, buttons, title bar, status bar)"
+upstream = "https://github.com/rsms/inter"
+tag = "v4.1"
+archive = "Inter-4.1.zip"
+archive_sha256 = "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e"
+licence = "OFL-1.1"
+licence_file = "OFL-Inter.txt"
+copyright = "Copyright (c) 2016 The Inter Project Authors"
+files = [
+  { path = "Inter-Regular.ttf", sha256 = "40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82" },
+  { path = "Inter-Medium.ttf", sha256 = "97ad806f526e41546d46365bb3a393145f75b7b1568913db74549ad8b8dba872" },
+  { path = "Inter-Bold.ttf", sha256 = "288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f" },
+]
+# Inter files come from extras/ttf/ in the archive (static instances, not the variable font).
