@@ -450,6 +450,15 @@ mod tests {
     }
 
     #[test]
+    fn level_column_holds_the_widest_word_with_its_shape() {
+        // Shape 10 px plus 6 px gap precede the word.
+        let widest = severity::label(nenrin_core::model::Severity::Info);
+        assert_eq!(widest, "Information");
+        let needed = 16.0 + widest.chars().count() as f32 * CHAR_ADVANCE + 2.0 * CELL_PADDING_X;
+        assert!(needed <= SPECS[COL_LEVEL].width, "{needed}");
+    }
+
+    #[test]
     fn the_first_column_is_time_and_the_widths_follow_the_plan() {
         assert_eq!(SPECS[COL_TIME].width, 228.0);
         assert_eq!(SPECS.iter().map(|s| s.width).sum::<f32>(), 1620.0);
