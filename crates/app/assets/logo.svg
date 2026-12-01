@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t d">
+  <title id="t">Nenrin logo</title>
+  <desc id="d">Tree rings seen in cross-section. A timeline runs from the centre to the bark and marks one event on each ring.</desc>
+  <rect width="256" height="256" rx="48" fill="#1c1814"/>
+  <g fill="none" stroke-linecap="round">
+    <ellipse cx="128" cy="128" rx="112" ry="108" transform="rotate(-8 128 128)" stroke="#5a3d22" stroke-width="7"/>
+    <ellipse cx="128" cy="128" rx="97" ry="93" transform="rotate(12 128 128)" stroke="#8a5f35" stroke-width="3"/>
+    <ellipse cx="128" cy="128" rx="82" ry="80" transform="rotate(-20 128 128)" stroke="#c9a36b" stroke-width="5"/>
+    <ellipse cx="128" cy="128" rx="67" ry="63" transform="rotate(6 128 128)" stroke="#8a5f35" stroke-width="3"/>
+    <ellipse cx="128" cy="128" rx="53" ry="52" transform="rotate(-14 128 128)" stroke="#e8b04b" stroke-width="6"/>
+    <ellipse cx="128" cy="128" rx="39" ry="36" transform="rotate(18 128 128)" stroke="#c9a36b" stroke-width="3"/>
+    <ellipse cx="128" cy="128" rx="25" ry="24" transform="rotate(-4 128 128)" stroke="#8a5f35" stroke-width="4"/>
+    <ellipse cx="128" cy="128" rx="12" ry="11" transform="rotate(9 128 128)" stroke="#c9a36b" stroke-width="2.5"/>
+  </g>
+  <circle cx="128" cy="128" r="4" fill="#5a3d22"/>
+  <line x1="132" y1="128" x2="238" y2="128" stroke="#f3e7d1" stroke-width="1.5" stroke-linecap="round" opacity="0.85"/>
+  <g fill="#f3e7d1">
+    <circle cx="140" cy="128" r="2.2"/>
+    <circle cx="153" cy="128" r="2.2"/>
+    <circle cx="167" cy="128" r="2.2"/>
+    <circle cx="181" cy="128" r="2.2"/>
+    <circle cx="196" cy="128" r="2.2"/>
+    <circle cx="210" cy="128" r="2.2"/>
+    <circle cx="225" cy="128" r="2.2"/>
+  </g>
+  <circle cx="181" cy="128" r="6" fill="none" stroke="#e8b04b" stroke-width="2"/>
+</svg>
