@@ -52,3 +52,20 @@ Screenshots in `benchmarks/m2b-*.png`: empty state, loading status with Cancel (
 - Several-files order is the command-line or dialog order; the same file twice loads twice (core behaviour).
 - `AGENTS.md` layout row for `crates/app` needs `data.rs` and `loader.rs` (orchestrator).
 - Not verified: Windows, all interactive behaviour in the pending list, real-data frame rate, the prompt on Hyprland.
+
+## Audit 5 fixes (findings 1, 2, 4, 7, 11)
+fmt, clippy `-D warnings`, 54 tests pass. Commits: e589baf (finding 1, 11b/c), 6f0c6f8 (finding 4), 4d2268d (findings 2, 7). No window run; nothing new needs one except the pending list above plus: open a file whose name is not UTF-8 from the command line (expect the table), and force a loader panic is not reachable from the UI, so it is covered by the test only. Finding 11a (65,535 sources) belongs to core and was skipped.
+
+| Test | Requirement (source) | Break | Result |
+|------|----------------------|-------|--------|
+| `data::row_cells_show_the_store_fields_the_examiner_expects` (replaces `a_row_without_an_instant_reads_unknown_time`) | Plan 3.2 literals `2024-01-01 00:00:00.1234567`, `CORP\jdoe`, `unknown time`; ADR-027 (out-of-range never shown as a date) | five breaks: `has_instant` forced true (OutOfRange as a date); user and domain swapped; event id dropped; `UNKNOWN_TIME` text changed; time taken from `ts_raw` | all five failed |
+| `main::a_non_utf8_file_name_is_kept_not_a_panic` (unix) | Audit 5 finding 2; Linux file names are bytes | lossy conversion of the argument | failed |
+| `main::out_may_not_overwrite_an_existing_evtx_file` | Hard rule 1 | evtx branch disabled | failed |
+| `main::out_may_not_name_an_input_even_without_the_evtx_extension` | Hard rule 1 | same-file branch disabled | failed |
+| `main::out_may_replace_an_earlier_report_that_is_not_evidence` | `--out` rewrites its report each run | refuse any existing file; refuse everything | failed, failed |
+| `loader::a_panic_in_the_loader_is_reported_as_died_not_as_a_cancel` | Audit 5 finding 4 | disconnected sender mapped back to `Cancelled` | failed |
+| `loader::a_cancelled_load_is_a_failure_with_the_cancel_error` | Loader contract: cancel stays silent in the UI | not separately broken (guards the other arm of the same match; the panic break above also exercises `Finished`) | n/a |
+| `data::issue_total_sums_the_exact_counts_of_every_report` | Status bar shows exact counts | `.sum()` replaced by `.count()` | failed |
+| `shell::one_issue_is_singular` (now also 0 and 2) | Wording | singular for counts up to 2 | failed |
+
+Survivors: none. One first attempt survived and was strengthened: `out_may_be_a_new_report_path` (a nonexistent path passes under every break), replaced by the test with an existing `.txt` report. Earlier the main.rs tests were missing from the file because my text replace did not match after rustfmt; the first break run showed "0 passed" for them, which is how I noticed. Not tested: the status-bar text `the loader stopped unexpectedly` (UI wiring, constant `shell::LOADER_DIED`).

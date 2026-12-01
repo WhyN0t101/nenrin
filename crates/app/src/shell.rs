@@ -23,12 +23,14 @@ use nenrin_core::load::{LoadError, Progress};
 
 use crate::{
     data::Dataset,
-    loader::{self, LoadHandle},
+    loader::{self, Finished, LoadHandle},
     table::{ROW_HEIGHT, Source, Timeline, TimelineDelegate},
 };
 
 actions!(nenrin, [OpenFiles]);
 
+/// Shown when the loader thread panicked.
+pub const LOADER_DIED: &str = "the loader stopped unexpectedly";
 const STATUS_BAR_HEIGHT: f32 = 26.0;
 const LOAD_POLL: Duration = Duration::from_millis(100);
 /// Issues drawn in the panel; the status bar button shows the exact count.
@@ -116,16 +118,17 @@ impl Shell {
         let paths = handle.paths.clone();
         self.loading = None;
         match outcome {
-            Ok(loaded) => {
-                let data = Arc::new(Dataset::new(loaded, paths));
+            Finished::Loaded(loaded) => {
+                let data = Arc::new(Dataset::new(*loaded, paths));
                 self.body =
                     Body::Table(cx.new(|cx| Timeline::new(Source::Data(data.clone()), window, cx)));
                 self.dataset = Some(data);
                 self.issues_open = false;
             }
             // A cancel is the user's own choice; no message.
-            Err(LoadError::Cancelled) => {}
-            Err(error) => self.error = Some(error.to_string()),
+            Finished::Failed(LoadError::Cancelled) => {}
+            Finished::Failed(error) => self.error = Some(error.to_string()),
+            Finished::Died => self.error = Some(LOADER_DIED.to_string()),
         }
         cx.notify();
         true
@@ -487,7 +490,9 @@ mod tests {
 
     #[test]
     fn one_issue_is_singular() {
+        assert_eq!(issue_label(0), "0 issues");
         assert_eq!(issue_label(1), "1 issue");
+        assert_eq!(issue_label(2), "2 issues");
         assert_eq!(issue_label(1200), "1,200 issues");
     }
 
