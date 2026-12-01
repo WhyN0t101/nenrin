@@ -38,3 +38,5 @@ hyprctl eval 'hl.dispatch(hl.dsp.exec_cmd("sh -c \"timeout 90 '$CARGO_TARGET_DIR
 
 `first_paint_s` there is time to the first frame after the table appears (load included);
 target under 2 s. Frame intervals on the physical display should sit near 16.7 ms.
+
+> Audit 5 note (2026-12-01): the `security_big_sample.evtx` figures (62,031 events, RSS) and the statement that two files showed 1 issue were seen in the agent's session; no screenshot or file backs them, and the issues panel screenshot does not exist yet. Treat them as unverified until the pending window runs are done.
