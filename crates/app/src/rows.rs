@@ -41,15 +41,15 @@ const EVENT_IDS: [u32; 8] = [4624, 4625, 4634, 4672, 4688, 7036, 1102, 4104];
 /// EVTX levels 1 to 5, plus 0 for a missing level.
 const LEVELS: [u8; 6] = [4, 4, 4, 3, 2, 5];
 
-/// One generated row; all text is borrowed or small.
+/// One table row as the UI shows it, whether it is synthetic or from a loaded store.
 pub struct Row {
     pub time: String,
     pub severity: Severity,
-    pub event_id: u32,
-    pub provider: &'static str,
-    pub channel: &'static str,
-    pub computer: &'static str,
-    pub user: &'static str,
+    pub event_id: Option<u32>,
+    pub provider: String,
+    pub channel: String,
+    pub computer: String,
+    pub user: String,
     pub message: String,
 }
 
@@ -82,7 +82,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 /// Formats Unix seconds plus 100 ns ticks as `YYYY-MM-DD HH:MM:SS.fffffff` (UTC),
 /// the 27-character form of the UI plan (section 3.2).
-fn format_utc(secs: i64, ticks: u32) -> String {
+pub fn format_utc(secs: i64, ticks: u32) -> String {
     let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
     let rem = secs.rem_euclid(86_400);
     format!(
@@ -104,11 +104,11 @@ pub fn row(ix: usize) -> Row {
     Row {
         time: format_utc(BASE_UNIX_SECS + ix as i64 * 3, ticks),
         severity: Severity::from_evtx_level(Some(*pick(&LEVELS, h >> 32))),
-        event_id,
-        provider: pick(&PROVIDERS, h >> 40),
-        channel: pick(&CHANNELS, h >> 48),
-        computer,
-        user,
+        event_id: Some(event_id),
+        provider: pick(&PROVIDERS, h >> 40).to_string(),
+        channel: pick(&CHANNELS, h >> 48).to_string(),
+        computer: computer.to_string(),
+        user: user.to_string(),
         message: format!("Event {event_id} on {computer} by {user}, record {ix}"),
     }
 }
