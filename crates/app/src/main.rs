@@ -13,6 +13,8 @@ mod table;
 mod theme;
 
 use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -31,29 +33,61 @@ struct Cli {
     /// Show the synthetic table instead of the empty state (until files open, slice U2).
     synthetic: bool,
     /// Also write the bench report to this file; stdout is lost under `windows_subsystem`.
-    out: Option<String>,
+    out: Option<PathBuf>,
     /// `.evtx` files to open at start.
-    files: Vec<std::path::PathBuf>,
+    files: Vec<PathBuf>,
 }
 
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
+/// Arguments stay `OsString`: a file name need not be UTF-8.
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
     let mut cli = Cli::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--bench" => cli.bench = true,
-            "--synthetic" => cli.synthetic = true,
-            "--out" => cli.out = Some(args.next().ok_or("--out needs a path")?),
-            flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}")),
-            file => cli.files.push(file.into()),
+        match arg.to_str() {
+            Some("--bench") => cli.bench = true,
+            Some("--synthetic") => cli.synthetic = true,
+            Some("--out") => cli.out = Some(args.next().ok_or("--out needs a path")?.into()),
+            Some(flag) if flag.starts_with("--") => {
+                return Err(format!("unknown argument: {flag}"));
+            }
+            _ => cli.files.push(arg.into()),
         }
     }
     Ok(cli)
 }
 
+/// Hard rule 1: `--out` is the only file the app writes, so it must never be evidence.
+fn check_out_path(cli: &Cli) -> Result<(), String> {
+    let Some(out) = &cli.out else {
+        return Ok(());
+    };
+    let is_evtx = out
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("evtx"));
+    if is_evtx && out.exists() {
+        return Err(format!(
+            "--out would overwrite an existing .evtx file: {}",
+            out.display()
+        ));
+    }
+    if cli.files.iter().any(|file| same_file(file, out)) {
+        return Err(format!("--out names an input file: {}", out.display()));
+    }
+    Ok(())
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 fn main() -> ExitCode {
     let started = Instant::now();
-    let cli = match parse_args(std::env::args().skip(1)) {
+    let cli = match parse_args(std::env::args_os().skip(1))
+        .and_then(|cli| check_out_path(&cli).map(|()| cli))
+    {
         Ok(cli) => cli,
         Err(message) => {
             eprintln!(
@@ -143,7 +177,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Cli, String> {
-        parse_args(args.iter().map(|a| a.to_string()))
+        parse_args(args.iter().map(OsString::from))
     }
 
     #[test]
@@ -155,7 +189,7 @@ mod tests {
     fn bench_and_out_are_parsed() {
         let cli = parse(&["--bench", "--out", "/tmp/x"]).expect("valid");
         assert!(cli.bench);
-        assert_eq!(cli.out.as_deref(), Some("/tmp/x"));
+        assert_eq!(cli.out, Some(PathBuf::from("/tmp/x")));
     }
 
     #[test]
@@ -167,9 +201,53 @@ mod tests {
     #[test]
     fn bare_arguments_are_files_to_open_in_order() {
         let cli = parse(&["a.evtx", "--synthetic", "b.evtx"]).expect("valid");
-        assert_eq!(
-            cli.files,
-            [std::path::PathBuf::from("a.evtx"), "b.evtx".into()]
-        );
+        assert_eq!(cli.files, [PathBuf::from("a.evtx"), "b.evtx".into()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_file_name_is_kept_not_a_panic() {
+        // Audit 5 finding 2: Linux file names are bytes; 0xFF is not valid UTF-8.
+        use std::os::unix::ffi::OsStringExt;
+        let name = OsString::from_vec(b"a\xFF.evtx".to_vec());
+        let cli = parse_args([name.clone()]).expect("valid");
+        assert_eq!(cli.files, [PathBuf::from(name)]);
+    }
+
+    fn cli(files: &[&Path], out: &Path) -> Cli {
+        Cli {
+            files: files.iter().map(|f| f.to_path_buf()).collect(),
+            out: Some(out.to_path_buf()),
+            ..Cli::default()
+        }
+    }
+
+    #[test]
+    fn out_may_not_overwrite_an_existing_evtx_file() {
+        // Hard rule 1: the report file must never be evidence.
+        let evtx = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/evtx/new-user-security.evtx");
+        let error = check_out_path(&cli(&[], &evtx)).expect_err("refused");
+        assert!(error.contains("existing .evtx"), "{error}");
+    }
+
+    #[test]
+    fn out_may_not_name_an_input_even_without_the_evtx_extension() {
+        let input =
+            std::env::temp_dir().join(format!("nenrin-out-guard-{}.log", std::process::id()));
+        std::fs::write(&input, b"x").expect("temp file");
+        let refused = check_out_path(&cli(&[&input], &input));
+        let _ = std::fs::remove_file(&input);
+        assert!(refused.expect_err("refused").contains("input file"));
+    }
+
+    #[test]
+    fn out_may_replace_an_earlier_report_that_is_not_evidence() {
+        // The bench rewrites its own report on every run, so an existing `.txt` is fine.
+        let report = std::env::temp_dir().join(format!("nenrin-report-{}.txt", std::process::id()));
+        std::fs::write(&report, b"old").expect("temp file");
+        let allowed = check_out_path(&cli(&[Path::new("a.evtx")], &report));
+        let _ = std::fs::remove_file(&report);
+        assert!(allowed.is_ok(), "{allowed:?}");
     }
 }
