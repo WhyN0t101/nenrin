@@ -15,7 +15,7 @@ Report: `docs/audits/audit-1-m0.md`. Verdict: do not merge as is (two blockers).
 | Evidence guard at ingest level untested | medium | fixed (M0 round 2) |
 | Locator test could not tell file chunk number from enumeration index | medium | fixed (M0 round 2) |
 | Dead `validate_checksums` setting | low | fixed (M0 round 2) |
-| User heuristic shows the group as user for 4728 and 4732; golden snapshot is provisional | medium | open: per-event-id attribution not scheduled |
+| User heuristic shows the group as user for 4728 and 4732; golden snapshot is provisional | medium | scheduled: M2c (ADR-032: actor, except logon events use the logging-on account; golden snapshot stays provisional until then) |
 | A record with a FILETIME beyond year 9999 is skipped, not kept as unknown | medium | accepted: documented in `docs/06-decisions.md` amendment; revisit with an own header read |
 | All-zero chunks skipped silently | low | fixed (`chunks_empty`, M0 round 2) |
 | `build_message` depth and early stop | low | fixed (depth cap, M0 round 2) |
