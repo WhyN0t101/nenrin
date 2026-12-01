@@ -16,13 +16,23 @@ fn build(events: &[Event]) -> Store {
     b.build()
 }
 
+/// Simple Unicode lowercase: each `char` on its own, so no context rule (Greek final sigma).
+fn lower(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Rows with no usable instant, written out independently of `TsStatus::has_instant`.
+fn undated(e: &Event) -> bool {
+    matches!(e.ts.status, TsStatus::Unknown | TsStatus::OutOfRange)
+}
+
 /// The predicate the store must reproduce, written the obvious way.
 fn naive_matches(e: &Event, f: &Filter) -> bool {
     let in_set = |set: &[String], v: &Option<String>| {
         set.is_empty() || v.as_ref().is_some_and(|v| set.contains(v))
     };
     f.time_range
-        .is_none_or(|(a, b)| e.ts.status == TsStatus::Ok && (a..=b).contains(&e.ts.ts_utc_ns))
+        .is_none_or(|(a, b)| !undated(e) && (a..=b).contains(&e.ts.ts_utc_ns))
         && (f.event_codes.is_empty() || e.event_code.is_some_and(|c| f.event_codes.contains(&c)))
         && in_set(&f.channels, &e.channel)
         && in_set(&f.providers, &e.provider)
@@ -30,7 +40,7 @@ fn naive_matches(e: &Event, f: &Filter) -> bool {
         && (f.levels.is_empty() || e.level.is_some_and(|l| f.levels.contains(&l)))
         && f.text
             .as_deref()
-            .is_none_or(|t| t.is_empty() || e.message.to_lowercase().contains(&t.to_lowercase()))
+            .is_none_or(|t| t.is_empty() || lower(&e.message).contains(&lower(t)))
 }
 
 /// Ascending display order: known timestamps by (ts, row), then the rest by row.
@@ -39,10 +49,19 @@ fn naive_ids(events: &[Event], f: &Filter) -> Vec<u32> {
         .iter()
         .enumerate()
         .filter(|(_, e)| naive_matches(e, f))
-        .map(|(i, e)| (e.ts.status != TsStatus::Ok, e.ts.ts_utc_ns, i as u32))
+        .map(|(i, e)| (undated(e), e.ts.ts_utc_ns, i as u32))
         .collect();
     keys.sort();
     keys.into_iter().map(|k| k.2).collect()
+}
+
+/// Descending: known timestamps reversed, then the rest in row order (ascending already is).
+fn naive_desc(events: &[Event], asc: &[u32]) -> Vec<u32> {
+    let known = |r: &u32| !undated(&events[*r as usize]);
+    let split = asc.iter().position(|r| !known(r)).unwrap_or(asc.len());
+    let mut out: Vec<u32> = asc[..split].iter().rev().copied().collect();
+    out.extend_from_slice(&asc[split..]);
+    out
 }
 
 fn random_filter(rng: &mut Rng) -> Filter {
@@ -95,9 +114,11 @@ fn store_matches_the_naive_scan_for_randomised_filters() {
         let expected = naive_ids(&events, &f);
         let got = store.filter(&f);
         assert_eq!(got.ids(SortDir::Asc), expected, "round {round}: {f:?}");
-        let mut rev = expected.clone();
-        rev.reverse();
-        assert_eq!(got.ids(SortDir::Desc), rev, "round {round} desc");
+        assert_eq!(
+            got.ids(SortDir::Desc),
+            naive_desc(&events, &expected),
+            "round {round} desc"
+        );
         assert_eq!(got.count(), expected.len());
         if expected.is_empty() {
             empty += 1
@@ -133,6 +154,18 @@ fn unknown_timestamps_come_last_and_are_excluded_by_a_range() {
         ..Filter::default()
     });
     assert_eq!(ranged.count(), first_unknown);
+    let desc = all.ids(SortDir::Desc);
+    assert!(
+        desc[..first_unknown]
+            .iter()
+            .all(|&r| events[r as usize].ts.status == TsStatus::Ok),
+        "descending lists known timestamps first"
+    );
+    assert_eq!(
+        desc[first_unknown..],
+        ids[first_unknown..],
+        "unknown stay in row order"
+    );
 }
 
 #[test]
@@ -143,7 +176,18 @@ fn page_accessor_clamps_and_respects_direction() {
     let asc = r.ids(SortDir::Asc);
     assert_eq!(r.rows(SortDir::Asc, 5..8), asc[5..8]);
     let desc = r.ids(SortDir::Desc);
+    assert_eq!(desc, naive_desc(&events, &asc));
     assert_eq!(r.rows(SortDir::Desc, 0..3), desc[..3]);
+    // A page that straddles the known/unknown boundary.
+    let known = asc
+        .iter()
+        .filter(|&&r| events[r as usize].ts.status == TsStatus::Ok)
+        .count();
+    assert!(known > 2 && known + 2 < asc.len(), "generator must mix");
+    assert_eq!(
+        r.rows(SortDir::Desc, known - 2..known + 2),
+        desc[known - 2..known + 2]
+    );
     assert_eq!(r.rows(SortDir::Asc, 48..1000), asc[48..]);
     assert!(r.rows(SortDir::Desc, 60..70).is_empty());
     assert!(
@@ -177,4 +221,43 @@ fn unseen_string_value_matches_nothing() {
         ..Filter::default()
     };
     assert_eq!(store.filter(&f).count(), 0);
+}
+
+#[test]
+fn text_search_has_no_final_sigma_context_rule() {
+    let mut e = synth::events(1, 1).remove(0);
+    e.message = "ΑΣΤΡΟ".into();
+    let store = build(&[e]);
+    let hit = |t: &str| {
+        store
+            .filter(&Filter {
+                text: Some(t.into()),
+                ..Filter::default()
+            })
+            .count()
+    };
+    // A whole-string `to_lowercase` maps the query "ΑΣ" to "ας" but the message's Σ to "σ".
+    assert_eq!((hit("ΑΣ"), hit("Ασ"), hit("ΑΣΤ"), hit("ας")), (1, 1, 1, 0));
+}
+
+#[test]
+fn assumed_timezone_rows_are_ranged_and_ordered_like_known_ones() {
+    let mut events = synth::events(5, 3);
+    for (e, (ts, status)) in events.iter_mut().zip([
+        (300, TsStatus::Ok),
+        (200, TsStatus::AssumedTz),
+        (100, TsStatus::AmbiguousTz),
+    ]) {
+        e.ts.ts_utc_ns = ts;
+        e.ts.status = status;
+    }
+    let store = build(&events);
+    let ranged = store.filter(&Filter {
+        time_range: Some((150, 350)),
+        ..Filter::default()
+    });
+    assert_eq!(ranged.ids(SortDir::Asc), [1, 0]);
+    let all = store.filter(&Filter::default());
+    assert_eq!(all.ids(SortDir::Asc), [2, 1, 0]);
+    assert_eq!(all.ids(SortDir::Desc), [0, 1, 2]);
 }

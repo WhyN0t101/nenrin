@@ -15,10 +15,36 @@ const NO_LEVEL: u16 = u16::MAX;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum StoreError {
-    #[error("store holds at most {} rows", u32::MAX - 1)]
+    #[error("store row limit reached")]
     TooManyRows,
-    #[error("message arena would exceed 4 GiB")]
+    #[error("message arena limit reached")]
     ArenaFull,
+    #[error("an interner holds its maximum number of distinct strings")]
+    TooManyStrings,
+    #[error("cannot reserve memory for the requested capacity")]
+    OutOfMemory,
+}
+
+/// Capacity limits of a store. The defaults are the format limits (`u32` row ids and arena
+/// offsets, with [`ABSENT`] reserved); tests lower them to reach the overflow guards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreLimits {
+    /// Most rows the store accepts.
+    pub max_rows: u32,
+    /// Most bytes of message text the arena accepts.
+    pub max_arena_bytes: u32,
+    /// Most distinct strings each interner accepts.
+    pub max_strings: u32,
+}
+
+impl Default for StoreLimits {
+    fn default() -> Self {
+        Self {
+            max_rows: ABSENT,
+            max_arena_bytes: u32::MAX,
+            max_strings: ABSENT,
+        }
+    }
 }
 
 /// Maps strings to dense `u32` ids; `get` never inserts so filters cannot grow it.
@@ -29,14 +55,14 @@ pub struct Interner {
 }
 
 impl Interner {
-    fn intern(&mut self, s: &str) -> Result<u32, StoreError> {
+    fn intern(&mut self, s: &str, max_strings: u32) -> Result<u32, StoreError> {
         if let Some(&id) = self.ids.get(s) {
             return Ok(id);
         }
         let id = u32::try_from(self.strings.len())
             .ok()
-            .filter(|&id| id != ABSENT)
-            .ok_or(StoreError::TooManyRows)?;
+            .filter(|&id| id != ABSENT && id < max_strings)
+            .ok_or(StoreError::TooManyStrings)?;
         let boxed: Box<str> = s.into();
         self.strings.push(boxed.clone());
         self.ids.insert(boxed, id);
@@ -87,7 +113,7 @@ pub struct Store {
     pub(crate) users: Interner,
     pub(crate) domains: Interner,
     pub(crate) order: Vec<u32>,
-    /// `order[..known]` holds rows with an `Ok` timestamp, sorted by time.
+    /// `order[..known]` holds rows whose status has an instant, sorted by time.
     pub(crate) known: usize,
 }
 
@@ -100,7 +126,7 @@ impl Store {
         self.ts_utc_ns.is_empty()
     }
 
-    /// Row ids in ascending display order. Reverse the slice for descending.
+    /// Row ids in ascending display order (known timestamps, then the rest in row order).
     pub fn order(&self) -> &[u32] {
         &self.order
     }
@@ -114,7 +140,10 @@ impl Store {
             return "";
         };
         let start = off as usize;
-        self.arena.get(start..start + len as usize).unwrap_or("")
+        let Some(end) = start.checked_add(len as usize) else {
+            return "";
+        };
+        self.arena.get(start..end).unwrap_or("")
     }
 }
 
@@ -209,6 +238,7 @@ impl<'a> RowView<'a> {
 #[derive(Debug, Default)]
 pub struct StoreBuilder {
     store: Store,
+    limits: StoreLimits,
 }
 
 impl StoreBuilder {
@@ -216,31 +246,43 @@ impl StoreBuilder {
         Self::default()
     }
 
+    /// Replaces the capacity limits; call before the first `push`.
+    pub fn with_limits(mut self, limits: StoreLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
     /// Reserves for `rows` events and `arena_bytes` of message text, which avoids the
-    /// transient doubling of every column while growing.
-    pub fn with_capacity(rows: usize, arena_bytes: usize) -> Self {
+    /// transient doubling of every column while growing. Fails instead of aborting when the
+    /// memory cannot be had.
+    pub fn with_capacity(rows: usize, arena_bytes: usize) -> Result<Self, StoreError> {
+        fn reserve<T>(v: &mut Vec<T>, n: usize) -> Result<(), StoreError> {
+            v.try_reserve_exact(n).map_err(|_| StoreError::OutOfMemory)
+        }
         let mut b = Self::default();
         let s = &mut b.store;
-        s.ts_utc_ns.reserve_exact(rows);
-        s.ts_raw.reserve_exact(rows);
-        s.ts_status.reserve_exact(rows);
-        s.ts_precision.reserve_exact(rows);
-        s.source_ix.reserve_exact(rows);
-        s.chunk_index.reserve_exact(rows);
-        s.event_record_id.reserve_exact(rows);
-        s.event_code.reserve_exact(rows);
-        s.provider.reserve_exact(rows);
-        s.channel.reserve_exact(rows);
-        s.host.reserve_exact(rows);
-        s.user.reserve_exact(rows);
-        s.domain.reserve_exact(rows);
-        s.level.reserve_exact(rows);
-        s.severity.reserve_exact(rows);
-        s.flags.reserve_exact(rows);
-        s.msg_offset.reserve_exact(rows);
-        s.msg_len.reserve_exact(rows);
-        s.arena.reserve_exact(arena_bytes);
-        b
+        reserve(&mut s.ts_utc_ns, rows)?;
+        reserve(&mut s.ts_raw, rows)?;
+        reserve(&mut s.ts_status, rows)?;
+        reserve(&mut s.ts_precision, rows)?;
+        reserve(&mut s.source_ix, rows)?;
+        reserve(&mut s.chunk_index, rows)?;
+        reserve(&mut s.event_record_id, rows)?;
+        reserve(&mut s.event_code, rows)?;
+        reserve(&mut s.provider, rows)?;
+        reserve(&mut s.channel, rows)?;
+        reserve(&mut s.host, rows)?;
+        reserve(&mut s.user, rows)?;
+        reserve(&mut s.domain, rows)?;
+        reserve(&mut s.level, rows)?;
+        reserve(&mut s.severity, rows)?;
+        reserve(&mut s.flags, rows)?;
+        reserve(&mut s.msg_offset, rows)?;
+        reserve(&mut s.msg_len, rows)?;
+        s.arena
+            .try_reserve_exact(arena_bytes)
+            .map_err(|_| StoreError::OutOfMemory)?;
+        Ok(b)
     }
 
     pub fn len(&self) -> usize {
@@ -254,20 +296,22 @@ impl StoreBuilder {
     /// Appends one event. An `event_code` equal to [`ABSENT`] cannot be represented; it is
     /// stored as absent and the row gets `PARTIAL_PARSE`.
     pub fn push(&mut self, e: &Event) -> Result<u32, StoreError> {
+        let limits = self.limits;
         let row = u32::try_from(self.store.len())
             .ok()
-            .filter(|&r| r != ABSENT)
+            .filter(|&r| r != ABSENT && r < limits.max_rows)
             .ok_or(StoreError::TooManyRows)?;
         let msg_offset =
             u32::try_from(self.store.arena.len()).map_err(|_| StoreError::ArenaFull)?;
         let msg_len = u32::try_from(e.message.len()).map_err(|_| StoreError::ArenaFull)?;
         msg_offset
             .checked_add(msg_len)
+            .filter(|&end| end <= limits.max_arena_bytes)
             .ok_or(StoreError::ArenaFull)?;
 
         let s = &mut self.store;
         let opt = |i: &mut Interner, v: &Option<String>| match v {
-            Some(v) => i.intern(v),
+            Some(v) => i.intern(v, limits.max_strings),
             None => Ok(ABSENT),
         };
         let provider = opt(&mut s.providers, &e.provider)?;
@@ -310,7 +354,7 @@ impl StoreBuilder {
             .iter()
             .zip(&s.ts_status)
             .enumerate()
-            .map(|(row, (&ts, &st))| (st != TsStatus::Ok, ts, row as u32))
+            .map(|(row, (&ts, &st))| (!st.has_instant(), ts, row as u32))
             .collect();
         keys.sort_unstable();
         s.known = keys.partition_point(|k| !k.0);
@@ -406,6 +450,19 @@ mod tests {
     }
 
     #[test]
+    fn assumed_and_ambiguous_timezones_sort_among_known_rows() {
+        let mut b = StoreBuilder::new();
+        b.push(&event(30, TsStatus::Ok, 0)).expect("push");
+        b.push(&event(20, TsStatus::AssumedTz, 1)).expect("push");
+        b.push(&event(i64::MIN, TsStatus::Unknown, 2))
+            .expect("push");
+        b.push(&event(10, TsStatus::AmbiguousTz, 3)).expect("push");
+        let s = b.build();
+        assert_eq!(s.order(), &[3, 1, 0, 2]);
+        assert_eq!(s.known, 3);
+    }
+
+    #[test]
     fn reserved_event_code_is_stored_absent_and_flagged() {
         let mut e = event(1, TsStatus::Ok, 0);
         e.event_code = Some(ABSENT);
@@ -437,7 +494,7 @@ mod tests {
         };
         let (a, b) = (
             build(StoreBuilder::new()),
-            build(StoreBuilder::with_capacity(1, 0)),
+            build(StoreBuilder::with_capacity(1, 0).expect("reserve")),
         );
         assert_eq!(a.order(), b.order());
         assert_eq!(
@@ -451,5 +508,77 @@ mod tests {
         let s = StoreBuilder::new().build();
         assert!(s.is_empty());
         assert!(s.order().is_empty());
+    }
+
+    fn tiny(limits: StoreLimits) -> StoreBuilder {
+        StoreBuilder::new().with_limits(limits)
+    }
+
+    #[test]
+    fn row_limit_is_a_typed_error_and_leaves_the_store_intact() {
+        let mut b = tiny(StoreLimits {
+            max_rows: 2,
+            ..StoreLimits::default()
+        });
+        b.push(&event(1, TsStatus::Ok, 0)).expect("push");
+        b.push(&event(2, TsStatus::Ok, 1)).expect("push");
+        assert_eq!(
+            b.push(&event(3, TsStatus::Ok, 2)),
+            Err(StoreError::TooManyRows)
+        );
+        assert_eq!(b.build().len(), 2);
+    }
+
+    #[test]
+    fn arena_limit_is_a_typed_error_and_leaves_the_store_intact() {
+        // "msg 0" is 5 bytes: two fit in 10, the third does not.
+        let mut b = tiny(StoreLimits {
+            max_arena_bytes: 10,
+            ..StoreLimits::default()
+        });
+        b.push(&event(1, TsStatus::Ok, 0)).expect("push");
+        b.push(&event(2, TsStatus::Ok, 1)).expect("push");
+        assert_eq!(
+            b.push(&event(3, TsStatus::Ok, 2)),
+            Err(StoreError::ArenaFull)
+        );
+        let s = b.build();
+        assert_eq!(s.len(), 2);
+        assert_eq!(s.row(1).expect("row").message(), "msg 1");
+    }
+
+    #[test]
+    fn interner_overflow_has_its_own_error_and_pushes_nothing() {
+        let mut b = tiny(StoreLimits {
+            max_strings: 1,
+            ..StoreLimits::default()
+        });
+        b.push(&event(1, TsStatus::Ok, 0)).expect("push");
+        let mut e = event(2, TsStatus::Ok, 1);
+        e.host = Some("another host".into());
+        assert_eq!(b.push(&e), Err(StoreError::TooManyStrings));
+        assert_eq!(b.len(), 1);
+    }
+
+    #[test]
+    fn absurd_capacity_is_an_error_not_an_abort() {
+        assert_eq!(
+            StoreBuilder::with_capacity(usize::MAX, 0).err(),
+            Some(StoreError::OutOfMemory)
+        );
+        assert_eq!(
+            StoreBuilder::with_capacity(0, usize::MAX).err(),
+            Some(StoreError::OutOfMemory)
+        );
+    }
+
+    #[test]
+    fn message_accessor_survives_a_corrupt_offset() {
+        let mut b = StoreBuilder::new();
+        b.push(&event(1, TsStatus::Ok, 0)).expect("push");
+        let mut s = b.build();
+        s.msg_offset[0] = u32::MAX;
+        s.msg_len[0] = u32::MAX;
+        assert_eq!(s.message(0), "");
     }
 }

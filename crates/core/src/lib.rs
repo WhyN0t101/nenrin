@@ -14,6 +14,7 @@
 pub mod evtx_source;
 pub mod filter;
 pub mod hash;
+pub mod load;
 pub mod model;
 pub mod store;
 pub mod time;

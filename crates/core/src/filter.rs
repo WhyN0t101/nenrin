@@ -14,14 +14,16 @@ use crate::store::{ABSENT, Interner, Store};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Filter {
-    /// Inclusive `(from, to)` in ns UTC. Rows without an `Ok` timestamp never match a range.
+    /// Inclusive `(from, to)` in ns UTC. Rows whose status is `Unknown` or `OutOfRange` never match a range.
     pub time_range: Option<(i64, i64)>,
     pub event_codes: Vec<u32>,
     pub channels: Vec<String>,
     pub providers: Vec<String>,
     pub hosts: Vec<String>,
     pub levels: Vec<u8>,
-    /// Case-insensitive substring of the message; empty means no constraint.
+    /// Case-insensitive substring of the message; empty means no constraint. Case-insensitive
+    /// means simple Unicode lowercase per `char`, not full case folding: `ß` does not match
+    /// `ss` and `İ` lowercases to `i` plus a combining dot.
     pub text: Option<String>,
 }
 
@@ -31,10 +33,12 @@ pub enum SortDir {
     Desc,
 }
 
-/// Matching row ids in ascending display order.
+/// Matching row ids in ascending display order: known timestamps by time, then the rest by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterResult {
     ids: Vec<u32>,
+    /// `ids[..known]` have a known timestamp.
+    known: usize,
 }
 
 impl FilterResult {
@@ -47,29 +51,32 @@ impl FilterResult {
         self.rows(dir, 0..self.ids.len())
     }
 
-    /// Page of ids at display positions `range` (clamped) for `dir`.
+    /// Page of ids at display positions `range` (clamped) for `dir`. Descending reverses only
+    /// the known prefix; rows without a known timestamp stay last, in row order.
     pub fn rows(&self, dir: SortDir, range: Range<usize>) -> Vec<u32> {
         let end = range.end.min(self.ids.len());
         let start = range.start.min(end);
-        match dir {
-            SortDir::Asc => self.ids.get(start..end).unwrap_or_default().to_vec(),
-            SortDir::Desc => {
-                let (from, to) = (self.ids.len() - end, self.ids.len() - start);
-                self.ids
-                    .get(from..to)
-                    .unwrap_or_default()
-                    .iter()
-                    .rev()
-                    .copied()
-                    .collect()
-            }
-        }
+        (start..end)
+            .filter_map(|pos| {
+                let at = match dir {
+                    SortDir::Desc if pos < self.known => self.known - 1 - pos,
+                    _ => pos,
+                };
+                self.ids.get(at).copied()
+            })
+            .collect()
     }
 }
 
 /// Interned ids a filter accepts. `None` field = unconstrained; an empty set matches nothing.
 fn compile(values: &[String], interner: &Interner) -> Option<Vec<u32>> {
     (!values.is_empty()).then(|| values.iter().filter_map(|v| interner.get(v)).collect())
+}
+
+/// Lowercases each `char` on its own. Unlike `str::to_lowercase` this has no context rule
+/// (Greek final sigma), so a query is lowercased the same way as the text it is matched in.
+fn simple_lowercase(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
 }
 
 struct TextMatcher {
@@ -80,7 +87,7 @@ struct TextMatcher {
 impl TextMatcher {
     fn new(needle: &str) -> Self {
         Self {
-            finder: memmem::Finder::new(needle.to_lowercase().as_bytes()).into_owned(),
+            finder: memmem::Finder::new(simple_lowercase(needle).as_bytes()).into_owned(),
             buf: Vec::new(),
         }
     }
@@ -91,8 +98,11 @@ impl TextMatcher {
             self.buf
                 .extend(message.bytes().map(|b| b.to_ascii_lowercase()));
         } else {
-            self.buf
-                .extend_from_slice(message.to_lowercase().as_bytes());
+            let mut utf8 = [0_u8; 4];
+            for c in message.chars().flat_map(char::to_lowercase) {
+                self.buf
+                    .extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+            }
         }
         self.finder.find(&self.buf).is_some()
     }
@@ -106,7 +116,10 @@ fn accepts(set: &Option<Vec<u32>>, value: u32) -> bool {
 impl Store {
     /// Rows matching `filter`, in ascending display order.
     pub fn filter(&self, filter: &Filter) -> FilterResult {
-        let none = FilterResult { ids: Vec::new() };
+        let none = FilterResult {
+            ids: Vec::new(),
+            known: 0,
+        };
         let channels = compile(&filter.channels, &self.channels);
         let providers = compile(&filter.providers, &self.providers);
         let hosts = compile(&filter.hosts, &self.hosts);
@@ -130,7 +143,7 @@ impl Store {
             None => self.order.as_slice(),
             Some(range) => self.rows_in_range(range),
         };
-        let ids = candidates
+        let ids: Vec<u32> = candidates
             .iter()
             .copied()
             .filter(|&row| {
@@ -148,10 +161,16 @@ impl Store {
                     && text.as_mut().is_none_or(|t| t.matches(self.message(i)))
             })
             .collect();
-        FilterResult { ids }
+        // Known rows precede the rest in `order`, and filtering keeps that order.
+        let known = ids.partition_point(|&row| {
+            self.ts_status
+                .get(row as usize)
+                .is_some_and(|st| st.has_instant())
+        });
+        FilterResult { ids, known }
     }
 
-    /// Slice of the time order holding rows with `from <= ts <= to` and an `Ok` timestamp.
+    /// Slice of the time order holding rows with `from <= ts <= to` and a timestamp that has an instant.
     fn rows_in_range(&self, (from, to): (i64, i64)) -> &[u32] {
         let known = self.order.get(..self.known).unwrap_or_default();
         let ts = |row: &u32| {
