@@ -5,8 +5,8 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Edges, Entity, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
+    App, AppContext as _, ClipboardItem, Context, Edges, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions,
     base::actions::{SelectDown, SelectFirst, SelectLast, SelectUp},
     component::{
@@ -29,6 +29,7 @@ use crate::{
 pub const ROW_HEIGHT: f32 = 24.0;
 pub const HEADER_HEIGHT: f32 = 28.0;
 const TEXT_SIZE: f32 = 13.0;
+const HEADER_TEXT_SIZE: f32 = 12.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SELECTION_BAR: f32 = 2.0;
 const CELL_PADDING_X: f32 = 8.0;
@@ -111,7 +112,7 @@ const SPECS: [Spec; 8] = [
     Spec {
         key: "level",
         name: "Level",
-        width: 112.0,
+        width: 120.0,
     },
     Spec {
         key: "event_id",
@@ -250,6 +251,19 @@ impl TableDelegate for TimelineDelegate {
         self.descending = sort == ColumnSort::Descending;
         self.cached = None;
         cx.notify();
+    }
+
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div()
+            .w_full()
+            .text_size(px(HEADER_TEXT_SIZE))
+            .font_weight(FontWeight::MEDIUM)
+            .child(SPECS[col_ix].name)
     }
 
     fn render_tr(
@@ -438,7 +452,7 @@ mod tests {
     #[test]
     fn the_first_column_is_time_and_the_widths_follow_the_plan() {
         assert_eq!(SPECS[COL_TIME].width, 228.0);
-        assert_eq!(SPECS.iter().map(|s| s.width).sum::<f32>(), 1612.0);
+        assert_eq!(SPECS.iter().map(|s| s.width).sum::<f32>(), 1620.0);
     }
 
     #[test]
