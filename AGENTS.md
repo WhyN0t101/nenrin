@@ -8,7 +8,7 @@ disagree. Decisions are in `docs/06-decisions.md` (ADR-001 to ADR-031).
 
 | Path | Job |
 |------|-----|
-| `crates/core` | `nenrin-core`: modules `time`, `hash`, `model`, `evtx_source` (store and filters come later). **Never depends on GPUI.** |
+| `crates/core` | `nenrin-core`: modules `time`, `hash`, `model`, `evtx_source`, `store` (columns, interners, time order), `filter`. **Never depends on GPUI.** |
 | `crates/app` | `nenrin-app` (binary `nenrin`): GPUI front end; `rows.rs` synthetic row generator, `bench.rs` `--bench` mode (spike) |
 | `benchmarks/` | measured results, one file per gate (`m0-table.md`) |
 | `tests/fixtures/evtx/` | small committed EVTX files and `MANIFEST.toml` |
