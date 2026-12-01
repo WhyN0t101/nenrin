@@ -11,6 +11,7 @@ use std::ops::Range;
 use memchr::memmem;
 
 use crate::store::{ABSENT, Interner, Store};
+use crate::time::TsStatus;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Filter {
@@ -31,10 +32,12 @@ pub enum SortDir {
     Desc,
 }
 
-/// Matching row ids in ascending display order.
+/// Matching row ids in ascending display order: known timestamps by time, then the rest by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterResult {
     ids: Vec<u32>,
+    /// `ids[..known]` have a known timestamp.
+    known: usize,
 }
 
 impl FilterResult {
@@ -47,23 +50,20 @@ impl FilterResult {
         self.rows(dir, 0..self.ids.len())
     }
 
-    /// Page of ids at display positions `range` (clamped) for `dir`.
+    /// Page of ids at display positions `range` (clamped) for `dir`. Descending reverses only
+    /// the known prefix; rows without a known timestamp stay last, in row order.
     pub fn rows(&self, dir: SortDir, range: Range<usize>) -> Vec<u32> {
         let end = range.end.min(self.ids.len());
         let start = range.start.min(end);
-        match dir {
-            SortDir::Asc => self.ids.get(start..end).unwrap_or_default().to_vec(),
-            SortDir::Desc => {
-                let (from, to) = (self.ids.len() - end, self.ids.len() - start);
-                self.ids
-                    .get(from..to)
-                    .unwrap_or_default()
-                    .iter()
-                    .rev()
-                    .copied()
-                    .collect()
-            }
-        }
+        (start..end)
+            .filter_map(|pos| {
+                let at = match dir {
+                    SortDir::Desc if pos < self.known => self.known - 1 - pos,
+                    _ => pos,
+                };
+                self.ids.get(at).copied()
+            })
+            .collect()
     }
 }
 
@@ -106,7 +106,10 @@ fn accepts(set: &Option<Vec<u32>>, value: u32) -> bool {
 impl Store {
     /// Rows matching `filter`, in ascending display order.
     pub fn filter(&self, filter: &Filter) -> FilterResult {
-        let none = FilterResult { ids: Vec::new() };
+        let none = FilterResult {
+            ids: Vec::new(),
+            known: 0,
+        };
         let channels = compile(&filter.channels, &self.channels);
         let providers = compile(&filter.providers, &self.providers);
         let hosts = compile(&filter.hosts, &self.hosts);
@@ -130,7 +133,7 @@ impl Store {
             None => self.order.as_slice(),
             Some(range) => self.rows_in_range(range),
         };
-        let ids = candidates
+        let ids: Vec<u32> = candidates
             .iter()
             .copied()
             .filter(|&row| {
@@ -148,7 +151,10 @@ impl Store {
                     && text.as_mut().is_none_or(|t| t.matches(self.message(i)))
             })
             .collect();
-        FilterResult { ids }
+        // Known rows precede the rest in `order`, and filtering keeps that order.
+        let known =
+            ids.partition_point(|&row| self.ts_status.get(row as usize) == Some(&TsStatus::Ok));
+        FilterResult { ids, known }
     }
 
     /// Slice of the time order holding rows with `from <= ts <= to` and an `Ok` timestamp.

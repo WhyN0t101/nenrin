@@ -100,7 +100,7 @@ impl Store {
         self.ts_utc_ns.is_empty()
     }
 
-    /// Row ids in ascending display order. Reverse the slice for descending.
+    /// Row ids in ascending display order (known timestamps, then the rest in row order).
     pub fn order(&self) -> &[u32] {
         &self.order
     }
