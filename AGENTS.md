@@ -15,6 +15,7 @@ disagree. Decisions are in `docs/06-decisions.md` (ADR-001 to ADR-031).
 | `tests/samples/` | fetched samples, gitignored; `tests/samples.lock` pins them |
 | `scripts/` | `fetch-samples.sh` |
 | `docs/` | architecture, plan, decisions; start at `docs/00-overview.md` |
+| `docs/findings.md`, `docs/audits/` | audit findings ledger and reports; append new findings in the round's merge commit |
 | `docs/briefs/` | one brief per phase |
 | `docs/logo.svg` | project logo, used by the README |
 
@@ -33,13 +34,18 @@ Update this table in the same commit as any module change.
 
 ## Running the app window
 
-The owner works on Hyprland. Every run that opens a window (the app, `--bench`) must appear on **workspace 3** without taking focus, and must write its output to a file, because the launcher detaches it:
+The owner works on Hyprland (0.56, Lua config) on workspace 2 of the real screen `eDP-1`. A window only receives frames while its workspace is the active one on its monitor, so test windows run on a **headless output**, `HEADLESS-2`, with **workspace 3** active on it. Windows there never appear on the owner's screen and take no focus.
+
+- Check it exists and workspace 3 is active: `hyprctl monitors | grep -iA12 HEADLESS`. If it is missing, do not run any window; list the check as "pending window run" in your report.
+- Launch (the old `[workspace 3 silent]` rule syntax is rejected on this version), and write output to a file because the launcher detaches:
 
 ```bash
-hyprctl dispatch exec "[workspace 3 silent] sh -c '$CARGO_TARGET_DIR/release/nenrin --bench > /tmp/nenrin-run.txt 2>&1'"
+hyprctl eval 'hl.dispatch(hl.dsp.exec_cmd("sh -c \"timeout 60 '$CARGO_TARGET_DIR'/release/nenrin --bench > /tmp/nenrin-run.txt 2>&1\"", { workspace = "3 silent" }))'
 ```
 
-Then read the file. A window only receives frames while its workspace is visible, so a run on a hidden workspace never finishes: always wrap it in `timeout`, and say in your report when a run timed out for that reason. Never leave a window open after your run. Ask the orchestrator before running any window if the owner may be on another workspace.
+- Screenshot: `grim -o HEADLESS-2 file.png`, then look at it with the Read tool.
+- Always wrap a run in `timeout`. Afterwards `hyprctl clients | grep -i nenrin` must be empty: never leave a window open.
+- Never run `hyprctl` commands that move focus, create or remove outputs, or change workspaces; they disturb the owner's session. Only the orchestrator manages the headless output.
 
 ## Hard rules
 
