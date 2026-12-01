@@ -14,6 +14,7 @@
 pub mod evtx_source;
 pub mod hash;
 pub mod model;
+pub mod store;
 pub mod time;
 
 /// Crate version, shown in the app and recorded in exports.
