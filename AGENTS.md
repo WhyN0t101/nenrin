@@ -15,6 +15,7 @@ disagree. Decisions are in `docs/06-decisions.md` (ADR-001 to ADR-031).
 | `tests/samples/` | fetched samples, gitignored; `tests/samples.lock` pins them |
 | `scripts/` | `fetch-samples.sh` |
 | `docs/` | architecture, plan, decisions; start at `docs/00-overview.md` |
+| `docs/findings.md`, `docs/audits/` | audit findings ledger and reports; append new findings in the round's merge commit |
 | `docs/briefs/` | one brief per phase |
 | `docs/logo.svg` | project logo, used by the README |
 

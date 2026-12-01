@@ -20,6 +20,7 @@ The name is Japanese. 年輪 (*nenrin*) means the annual rings of a tree: 年 is
 | `docs/04-testing.md` | Test layers, fixtures, fuzzing, performance testing |
 | `docs/05-ci-windows.md` | GitHub Actions design and Windows specifics |
 | `docs/01-plan.md`, `docs/08-backlog.md`, `docs/07-debate.md` | Long-term plan, backlog, and the record of the design debate |
+| `docs/findings.md`, `docs/audits/` | Ledger of every audit finding and its status, and the full audit reports |
 | `docs/briefs/` | One brief per development phase |
 | `benchmarks/` | Measured results, one file per gate |
 | `AGENTS.md` | Working rules for contributors and coding agents |
