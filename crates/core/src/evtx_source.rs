@@ -115,6 +115,10 @@ struct Run {
     issues: Vec<RecordIssue>,
     issue_counts: BTreeMap<IssueCode, u64>,
     fatal: bool,
+    /// The header was accepted, so the slot arithmetic below means something.
+    opened: bool,
+    truncated: bool,
+    partial_tail: bool,
 }
 
 impl Run {
@@ -131,6 +135,9 @@ impl Run {
             issues: Vec::new(),
             issue_counts: BTreeMap::new(),
             fatal: false,
+            opened: false,
+            truncated: false,
+            partial_tail: false,
         }
     }
 
@@ -156,7 +163,9 @@ impl Run {
     }
 
     fn walk_chunks(&mut self, mut parser: EvtxParser<std::fs::File>, sink: &mut impl FnMut(Event)) {
+        self.opened = true;
         self.check_file_header(&parser);
+        self.check_truncation(&parser);
         let mut chunks = parser.chunks();
         loop {
             // Fetching a chunk reads and validates it, so it is inside the panic guard too.
@@ -180,6 +189,39 @@ impl Run {
                 Ok(chunk) => self.process_chunk(chunk, sink),
                 Err(err) => self.chunk_load_failed(&err),
             }
+        }
+    }
+
+    /// The parser stops silently at a partial last chunk and at a file shorter than its
+    /// header declares; both are data loss and must show.
+    fn check_truncation(&mut self, parser: &EvtxParser<std::fs::File>) {
+        let body = self.source_bytes.saturating_sub(FILE_HEADER_BYTES);
+        let whole = body / CHUNK_BYTES;
+        if !body.is_multiple_of(CHUNK_BYTES) {
+            self.truncated = true;
+            self.partial_tail = true;
+            self.chunks_skipped += 1;
+            self.issue(
+                IssueSeverity::SkipChunk,
+                IssueCode::TruncatedChunk,
+                u32::try_from(whole).ok(),
+                None,
+                format!(
+                    "file ends inside chunk {whole}: {} bytes present",
+                    body % CHUNK_BYTES
+                ),
+            );
+        }
+        let declared = u64::from(parser.header().chunk_count);
+        if declared > whole + u64::from(!body.is_multiple_of(CHUNK_BYTES)) {
+            self.truncated = true;
+            self.issue(
+                IssueSeverity::Warn,
+                IssueCode::TruncatedFile,
+                None,
+                None,
+                format!("header declares {declared} chunks, file holds {whole} whole ones"),
+            );
         }
     }
 
@@ -350,8 +392,15 @@ impl Run {
 
     fn finish(self) -> SourceReport {
         let slots = self.source_bytes.saturating_sub(FILE_HEADER_BYTES) / CHUNK_BYTES;
-        let chunks_empty = slots.saturating_sub(self.chunks_ok + self.chunks_skipped);
-        let damaged = self.chunks_skipped > 0 || self.records_skipped > 0;
+        // A partial last chunk is counted as skipped but is not one of the whole slots.
+        let seen = self.chunks_ok + self.chunks_skipped;
+        let seen = seen.saturating_sub(u64::from(self.partial_tail));
+        let chunks_empty = if self.opened {
+            slots.saturating_sub(seen)
+        } else {
+            0
+        };
+        let damaged = self.chunks_skipped > 0 || self.records_skipped > 0 || self.truncated;
         let status = if self.fatal && self.records_ok == 0 {
             SourceStatus::Failed
         } else if damaged || self.fatal {
