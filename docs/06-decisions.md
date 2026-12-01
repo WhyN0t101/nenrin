@@ -90,6 +90,7 @@ flip which decision at that point.
 | 029 | GPUI pin: vendored snapshot and a Zed git-rev fallback before egui | Accepted (amends ADR-001, ADR-019) |
 | 030 | Proprietary, all rights reserved | Accepted |
 | 031 | Public-sample test corpus, pinned and hash-verified | Accepted (supersedes ADR-024) |
+| 032 | The `user` field is the actor, except for logon events where it is the account logging on | Accepted |
 
 ---
 
@@ -682,3 +683,15 @@ forbid use.
 - **ADR-029, dependency note.** `gpui-kit`'s `assets` feature pulls an HTTP and TLS stack (`hyper`, `rustls`, `ring`, `tokio`). Nenrin calls none of it, but it conflicts in spirit with the no-network rule. To test later whether the `assets` feature can be dropped; not measured.
 - **Licence allowlist.** `0BSD` added to `deny.toml` (permissive; required by `enum-iterator` through `gpui-component`).
 - **Sample lock.** CI runs `fetch-samples.sh --strict`; a `-` hash fails the job.
+
+---
+
+## ADR-032 — Meaning of the `user` field
+
+**Context.** The first heuristic took `TargetUserName`, then `SubjectUserName`. For group-membership events (4728, 4732, 4756) `TargetUserName` is the group, so a filter `user = Administrators` would match membership changes, not logons (audit 1; golden snapshot provisional).
+
+**Decision (owner, 2026-12-01).** `user` is the account that performed the action (the Subject), except for logon events (4624, 4625, 4634, 4647, 4648) where it is the account that logs on (the Target). For group changes the added member is shown in the message, not in `user`. The mapping is per event id, kept in one table in the core, with a test for each listed id derived from the Windows event definitions; ids not in the table fall back to the previous heuristic.
+
+**Consequences.** The `user` filter (slice U3) matches who acted. Examiners see the group member in the message. The mapping needs maintenance as sources and event ids grow.
+
+**Reopen if.** Examiners need both actor and target as separate filterable fields; then add a second column instead of overloading `user`.
