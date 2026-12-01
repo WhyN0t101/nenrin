@@ -18,7 +18,7 @@ while read -r repo sha path hash _lic; do
     if [[ $strict == 1 ]]; then echo "STRICT: no recorded hash for $path" >&2; rm -f "$tmp"; status=1; continue; fi
     mv "$tmp" "$out"
   elif [[ "$hash" != "$got" ]]; then
-    echo "MISMATCH $path expected=$hash got=$got" >&2; rm -f "$tmp"; status=1
+    echo "MISMATCH $path expected=$hash got=$got" >&2; rm -f "$tmp" "$out"; status=1
   else
     mv "$tmp" "$out"
     echo "ok   $path"
