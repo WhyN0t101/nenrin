@@ -45,6 +45,15 @@ fn naive_ids(events: &[Event], f: &Filter) -> Vec<u32> {
     keys.into_iter().map(|k| k.2).collect()
 }
 
+/// Descending: known timestamps reversed, then the rest in row order (ascending already is).
+fn naive_desc(events: &[Event], asc: &[u32]) -> Vec<u32> {
+    let known = |r: &u32| events[*r as usize].ts.status == TsStatus::Ok;
+    let split = asc.iter().position(|r| !known(r)).unwrap_or(asc.len());
+    let mut out: Vec<u32> = asc[..split].iter().rev().copied().collect();
+    out.extend_from_slice(&asc[split..]);
+    out
+}
+
 fn random_filter(rng: &mut Rng) -> Filter {
     let subset = |rng: &mut Rng, items: &[&str]| -> Vec<String> {
         (0..rng.below(4))
@@ -95,9 +104,11 @@ fn store_matches_the_naive_scan_for_randomised_filters() {
         let expected = naive_ids(&events, &f);
         let got = store.filter(&f);
         assert_eq!(got.ids(SortDir::Asc), expected, "round {round}: {f:?}");
-        let mut rev = expected.clone();
-        rev.reverse();
-        assert_eq!(got.ids(SortDir::Desc), rev, "round {round} desc");
+        assert_eq!(
+            got.ids(SortDir::Desc),
+            naive_desc(&events, &expected),
+            "round {round} desc"
+        );
         assert_eq!(got.count(), expected.len());
         if expected.is_empty() {
             empty += 1
@@ -133,6 +144,18 @@ fn unknown_timestamps_come_last_and_are_excluded_by_a_range() {
         ..Filter::default()
     });
     assert_eq!(ranged.count(), first_unknown);
+    let desc = all.ids(SortDir::Desc);
+    assert!(
+        desc[..first_unknown]
+            .iter()
+            .all(|&r| events[r as usize].ts.status == TsStatus::Ok),
+        "descending lists known timestamps first"
+    );
+    assert_eq!(
+        desc[first_unknown..],
+        ids[first_unknown..],
+        "unknown stay in row order"
+    );
 }
 
 #[test]
@@ -143,7 +166,18 @@ fn page_accessor_clamps_and_respects_direction() {
     let asc = r.ids(SortDir::Asc);
     assert_eq!(r.rows(SortDir::Asc, 5..8), asc[5..8]);
     let desc = r.ids(SortDir::Desc);
+    assert_eq!(desc, naive_desc(&events, &asc));
     assert_eq!(r.rows(SortDir::Desc, 0..3), desc[..3]);
+    // A page that straddles the known/unknown boundary.
+    let known = asc
+        .iter()
+        .filter(|&&r| events[r as usize].ts.status == TsStatus::Ok)
+        .count();
+    assert!(known > 2 && known + 2 < asc.len(), "generator must mix");
+    assert_eq!(
+        r.rows(SortDir::Desc, known - 2..known + 2),
+        desc[known - 2..known + 2]
+    );
     assert_eq!(r.rows(SortDir::Asc, 48..1000), asc[48..]);
     assert!(r.rows(SortDir::Desc, 60..70).is_empty());
     assert!(
