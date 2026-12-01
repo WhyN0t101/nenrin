@@ -169,3 +169,70 @@ fn guard_error_surfaces_from_ingest_when_evidence_changes_midway() {
         other => panic!("expected guard error, got {other:?}"),
     }
 }
+
+const HEADER: usize = 4096;
+const CHUNK: usize = 65_536;
+
+fn security_cut(len: Option<usize>) -> Option<(usize, SourceReport)> {
+    let path = sample("security.evtx")?;
+    let bytes = std::fs::read(path).expect("read");
+    let cut = len.unwrap_or(bytes.len());
+    Some(ingest_bytes(&bytes[..cut]))
+}
+
+#[test]
+fn untouched_security_is_complete() {
+    let Some((_, report)) = security_cut(None) else {
+        return;
+    };
+    assert_eq!(report.status, SourceStatus::Complete);
+    assert_eq!(count(&report, IssueCode::TruncatedChunk), 0);
+    assert_eq!(count(&report, IssueCode::TruncatedFile), 0);
+}
+
+#[test]
+fn cut_inside_a_chunk_is_partial_with_an_issue() {
+    let Some((n, report)) = security_cut(Some(HEADER + 3 * CHUNK + 1000)) else {
+        return;
+    };
+    assert!(n > 0, "complete chunks before the cut are kept");
+    assert_eq!(report.status, SourceStatus::Partial);
+    assert_eq!(count(&report, IssueCode::TruncatedChunk), 1);
+    assert_eq!(report.chunks_skipped, 1);
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|i| i.code == IssueCode::TruncatedChunk
+                && i.severity == IssueSeverity::SkipChunk
+                && i.chunk_index == Some(3))
+    );
+}
+
+#[test]
+fn cut_at_a_chunk_boundary_is_partial_when_the_header_declares_more() {
+    let Some((n, report)) = security_cut(Some(HEADER + 3 * CHUNK)) else {
+        return;
+    };
+    assert!(n > 0);
+    assert_eq!(report.status, SourceStatus::Partial);
+    assert_eq!(count(&report, IssueCode::TruncatedFile), 1);
+    assert_eq!(count(&report, IssueCode::TruncatedChunk), 0);
+}
+
+#[test]
+fn header_only_file_is_partial_with_no_events() {
+    let Some((n, report)) = security_cut(Some(HEADER)) else {
+        return;
+    };
+    assert_eq!(n, 0);
+    assert_eq!(report.status, SourceStatus::Partial);
+    assert_eq!(count(&report, IssueCode::TruncatedFile), 1);
+}
+
+#[test]
+fn rejected_header_reports_no_empty_chunks() {
+    let (_, report) = ingest_bytes(&vec![0x55_u8; HEADER + 15 * CHUNK]);
+    assert_eq!(report.status, SourceStatus::Failed);
+    assert_eq!(report.chunks_empty, 0);
+}
