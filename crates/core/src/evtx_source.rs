@@ -46,6 +46,19 @@ pub enum SourceError {
     Hash(#[from] HashError),
     #[error(transparent)]
     Guard(#[from] GuardError),
+    /// The caller's `tick` asked to stop; nothing is verified or reported.
+    #[error("ingest cancelled")]
+    Cancelled,
+}
+
+/// Progress of one ingest, handed to the `tick` of [`ingest_path_with`] before each chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IngestTick {
+    /// Header plus the chunks fetched so far, capped at the file size. Chunks are walked in
+    /// record order, so this is a count of bytes, not a file offset.
+    pub bytes_done: u64,
+    /// Issues raised so far, including those beyond [`MAX_STORED_ISSUES`].
+    pub issues: u64,
 }
 
 /// Identity of one ingest, copied into every event's provenance.
@@ -65,12 +78,24 @@ pub struct IngestParams {
 pub fn ingest_path(
     path: &Path,
     params: IngestParams,
+    sink: impl FnMut(Event),
+) -> Result<SourceReport, SourceError> {
+    ingest_path_with(path, params, sink, |_| true)
+}
+
+/// Like [`ingest_path`], and calls `tick` before each chunk (and once when the file opens).
+/// `tick` returning `false` stops the ingest with [`SourceError::Cancelled`]; as with any
+/// `Err`, the caller must discard what the sink received.
+pub fn ingest_path_with(
+    path: &Path,
+    params: IngestParams,
     mut sink: impl FnMut(Event),
+    mut tick: impl FnMut(IngestTick) -> bool,
 ) -> Result<SourceReport, SourceError> {
     let guard = EvidenceGuard::begin(path)?;
     let mut run = Run::new(guard.source_id(), guard.before().size, params);
     match EvtxParser::from_path(path).map(|p| p.with_configuration(parser_settings())) {
-        Ok(parser) => run.walk_chunks(parser, &mut sink),
+        Ok(parser) => run.walk_chunks(parser, &mut sink, &mut tick),
         Err(err) => run.issue(
             IssueSeverity::Fatal,
             IssueCode::FileInvalid,
@@ -78,6 +103,9 @@ pub fn ingest_path(
             None,
             format!("cannot open as EVTX: {err}"),
         ),
+    }
+    if run.cancelled {
+        return Err(SourceError::Cancelled);
     }
     guard.verify()?;
     Ok(run.finish())
@@ -119,6 +147,7 @@ struct Run {
     opened: bool,
     truncated: bool,
     partial_tail: bool,
+    cancelled: bool,
 }
 
 impl Run {
@@ -138,6 +167,7 @@ impl Run {
             opened: false,
             truncated: false,
             partial_tail: false,
+            cancelled: false,
         }
     }
 
@@ -162,12 +192,30 @@ impl Run {
         }
     }
 
-    fn walk_chunks(&mut self, mut parser: EvtxParser<std::fs::File>, sink: &mut impl FnMut(Event)) {
+    fn tick(&self) -> IngestTick {
+        let chunks = self.chunks_ok + self.chunks_skipped;
+        let done = FILE_HEADER_BYTES.saturating_add(chunks.saturating_mul(CHUNK_BYTES));
+        IngestTick {
+            bytes_done: done.min(self.source_bytes),
+            issues: self.issue_counts.values().sum(),
+        }
+    }
+
+    fn walk_chunks(
+        &mut self,
+        mut parser: EvtxParser<std::fs::File>,
+        sink: &mut impl FnMut(Event),
+        tick: &mut impl FnMut(IngestTick) -> bool,
+    ) {
         self.opened = true;
         self.check_file_header(&parser);
         self.check_truncation(&parser);
         let mut chunks = parser.chunks();
         loop {
+            if !tick(self.tick()) {
+                self.cancelled = true;
+                return;
+            }
             // Fetching a chunk reads and validates it, so it is inside the panic guard too.
             let next = catch_unwind(AssertUnwindSafe(|| chunks.next()));
             let item = match next {
