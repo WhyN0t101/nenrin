@@ -46,7 +46,8 @@ impl TsStatus {
     }
 }
 
-/// A converted instant. `ts_utc_ns` is [`UNKNOWN_NS`] unless `status` is `Ok`.
+/// A converted instant. `ts_utc_ns` is a real instant when [`TsStatus::has_instant`] holds
+/// (`Ok`, `AssumedTz`, `AmbiguousTz`) and [`UNKNOWN_NS`] for `Unknown` and `OutOfRange`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Instant {
     pub ts_utc_ns: i64,

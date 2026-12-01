@@ -6,6 +6,11 @@ use common::{ingest, ndjson, sample};
 use nenrin_core::evtx_source::{IngestParams, ingest_to_vec};
 use nenrin_core::model::SourceStatus;
 
+// PROVISIONAL: the `user` and `domain` of events 4728 and 4732 are the group (`None`, `Users`,
+// `Administrators`), because `user_fields` prefers `TargetUserName`. For group-membership
+// events that field names the group; the account is `MemberSid` and the actor is the
+// `Subject*` fields. Audit 1 finding, tracked in `docs/findings.md`. Everything else in the
+// snapshot was checked against the file (see `docs/reports/m2b-core.md`).
 #[test]
 fn golden_new_user_security() {
     let Some((events, report)) = ingest("new-user-security.evtx") else {
