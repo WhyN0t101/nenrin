@@ -90,3 +90,18 @@ Local: `cargo fmt --all -- --check`, `cargo clippy -p nenrin-core --all-targets 
 ## Done when
 
 Part A: every item done or deferred with a reason, gates met or the miss reported with numbers, reverts proven. Part B: the document is complete and the owner can approve or change it.
+
+## Carried over from audit 3 (M1)
+
+Owner decision needed before the table slice: **F1, descending order of unknown timestamps.** Today descending is the ascending order reversed, so rows without a valid timestamp come first. Recommendation: descending lists the known rows newest first, then the unknown and out-of-range rows in row order (unknown last in both directions), as the UI plan says. This needs `rows()` to split at the `known` boundary and the oracle's expectation to change.
+
+Core agent, next round (test first):
+- [ ] F2: test for the `partial_tail` subtraction in `chunks_empty` (cut `security.evtx` at `HEADER + 30*CHUNK + 29_824`: `chunks_ok=26`, `chunks_skipped=1`, `chunks_empty=4`), and for `declared > whole + partial` in `TruncatedFile`.
+- [ ] F3: document that text search uses simple Unicode lowercase, not full case folding (Greek final sigma misses `ΑΣ` against `ΑΣΤΡΟ`; `ß` does not fold to `ss`), or lowercase per `char`.
+- [ ] F4: make the row and arena limits parameters so `TooManyRows` and `ArenaFull` can be tested; rename the interner overflow error.
+- [ ] F5: `checked_add` in `store.rs` row accessors. F9: `try_reserve_exact` or a doc comment on `with_capacity`.
+- [ ] F6: key the "sorts last" rule on `status != Unknown && != OutOfRange` before any source emits `AssumedTz`.
+- [ ] F8: the UI trims text filters; the core stays exact.
+- [ ] Commit hygiene: dependency justification line in the body (rule 7), subject at most 72 characters.
+
+Design agent: F10 fix three citation lines (`date_picker.rs`, `resizable.rs`, `title_bar.rs`); F11 lighten the dark control line (about `#857458`) or restrict controls to base and chrome surfaces and add the `raised`, `hover` and `selected` pairs to the contrast table.

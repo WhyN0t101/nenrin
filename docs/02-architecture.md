@@ -218,6 +218,8 @@ report; one bad chunk never discards a file.
 
 ## 4. Store
 
+> **v0.1 as built (`crates/core/src/store.rs`, `filter.rs`).** The limits are `u32::MAX - 1` rows and a 4 GiB message arena, both reported as typed errors; there is no 64 KiB store-level message cap (the EVTX source cuts messages at 256 characters). The arena is one `String`. `event_code` is a plain `u32` column (`u32::MAX` is stored absent with a `PARTIAL_PARSE` flag), `level` is `u16`, and the time order is `sort_unstable` on `(is_unknown, ts, row_id)`, with unknown and out-of-range timestamps last. Filters scan the columns; there are no bitmap indexes. This section otherwise remains the long-term target.
+
 ### 4.1 Columnar layout
 
 The store is struct-of-arrays. Fixed-width columns are contiguous `Vec<T>` (or
