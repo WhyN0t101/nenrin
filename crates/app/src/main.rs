@@ -1,111 +1,134 @@
-//! Nenrin app. M0 spike: a `DataTable` over 5,000,000 synthetic rows.
+//! Nenrin app. Window shell (U0) and table (U1) over synthetic rows.
 //! `--bench` scrolls programmatically, prints frame-time percentiles and RSS, then exits.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
 mod bench;
 mod rows;
+mod severity;
+mod shell;
+mod table;
+mod theme;
 
-use std::time::Instant;
+use std::{process::ExitCode, time::Instant};
 
 use gpui_kit::{
-    component::{
-        Sizable as _, Size,
-        table::{Column, DataTable, TableDelegate, TableState},
-    },
-    *,
+    AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, component::TitleBar, px,
+    size,
 };
 
-const ROW_HEIGHT: f32 = 24.0;
+const APP_ID: &str = "nenrin";
+const WINDOW_TITLE: &str = "Nenrin";
 
-struct TimelineDelegate {
-    columns: Vec<Column>,
+#[derive(Debug, Default, PartialEq)]
+struct Cli {
+    bench: bool,
+    /// Show the synthetic table instead of the empty state (until files open, slice U2).
+    synthetic: bool,
+    /// Also write the bench report to this file; stdout is lost under `windows_subsystem`.
+    out: Option<String>,
 }
 
-impl TimelineDelegate {
-    fn new() -> Self {
-        let col = |key: &'static str, name: &'static str, width: f32| {
-            Column::new(key, name).width(px(width))
-        };
-        Self {
-            columns: vec![
-                col("time", "Time", 170.0).fixed_left(),
-                col("host", "Host", 110.0),
-                col("user", "User", 140.0),
-                col("event_id", "Event ID", 80.0),
-                col("level", "Level", 100.0),
-                col("message", "Message", 520.0),
-            ],
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
+    let mut cli = Cli::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--bench" => cli.bench = true,
+            "--synthetic" => cli.synthetic = true,
+            "--out" => cli.out = Some(args.next().ok_or("--out needs a path")?),
+            other => return Err(format!("unknown argument: {other}")),
         }
     }
+    Ok(cli)
 }
 
-impl TableDelegate for TimelineDelegate {
-    fn columns_count(&self, _: &App) -> usize {
-        self.columns.len()
-    }
-
-    fn rows_count(&self, _: &App) -> usize {
-        rows::ROW_COUNT
-    }
-
-    fn column(&self, col_ix: usize, _: &App) -> Column {
-        self.columns[col_ix].clone()
-    }
-
-    fn render_td(
-        &mut self,
-        row_ix: usize,
-        col_ix: usize,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        let row = rows::row(row_ix);
-        match col_ix {
-            0 => SharedString::from(row.time),
-            1 => row.host.into(),
-            2 => row.user.into(),
-            3 => row.event_id.to_string().into(),
-            4 => row.level.into(),
-            _ => row.message.into(),
-        }
-    }
-}
-
-struct Timeline {
-    table: Entity<TableState<TimelineDelegate>>,
-}
-
-impl Render for Timeline {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(
-            DataTable::new(&self.table)
-                .with_size(Size::Size(px(ROW_HEIGHT)))
-                .stripe(true),
-        )
-    }
-}
-
-fn main() {
+fn main() -> ExitCode {
     let started = Instant::now();
-    let bench_mode = std::env::args().any(|arg| arg == "--bench");
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        let backend = cx.compositor_name();
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("Nenrin".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
-            let table = cx.new(|cx| TableState::new(TimelineDelegate::new(), window, cx));
-            cx.new(|_| Timeline { table })
-        })
-        .expect("failed to open window");
-        if bench_mode {
-            let table = view.read(cx).table.clone();
-            bench::start(window, table, started, backend, cx);
+    let cli = match parse_args(std::env::args().skip(1)) {
+        Ok(cli) => cli,
+        Err(message) => {
+            eprintln!("nenrin: {message}\nusage: nenrin [--synthetic] [--bench [--out FILE]]");
+            return ExitCode::from(2);
         }
-    });
+    };
+    let show_table = cli.synthetic || cli.bench;
+    gpui_kit::application()
+        .with_assets(assets::AppAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            if let Err(error) = cx.text_system().add_fonts(assets::fonts()) {
+                eprintln!("nenrin: bundled fonts rejected, using system fonts: {error}");
+            }
+            theme::install(cx);
+            table::bind_keys(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let backend = cx.compositor_name();
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some(WINDOW_TITLE.into()),
+                    ..TitleBar::title_bar_options()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1280.), px(800.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(1000.), px(640.))),
+                app_id: Some(APP_ID.into()),
+                ..TitleBar::window_options()
+            };
+            let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    if show_table {
+                        shell::Shell::with_table(window, cx)
+                    } else {
+                        shell::Shell::empty()
+                    }
+                })
+            })
+            .expect("failed to open window");
+            if cli.bench {
+                let Some(table) = view.read(cx).table(cx) else {
+                    return;
+                };
+                bench::start(window, table, started, backend, cli.out.clone(), cx);
+            }
+        });
+    if bench::watchdog_fired() {
+        return ExitCode::from(3);
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, String> {
+        parse_args(args.iter().map(|a| a.to_string()))
+    }
+
+    #[test]
+    fn no_arguments_opens_the_empty_state() {
+        assert_eq!(parse(&[]), Ok(Cli::default()));
+    }
+
+    #[test]
+    fn bench_and_out_are_parsed() {
+        let cli = parse(&["--bench", "--out", "/tmp/x"]).expect("valid");
+        assert!(cli.bench);
+        assert_eq!(cli.out.as_deref(), Some("/tmp/x"));
+    }
+
+    #[test]
+    fn unknown_and_incomplete_arguments_are_errors() {
+        assert!(parse(&["--nope"]).is_err());
+        assert!(parse(&["--out"]).is_err());
+    }
 }
