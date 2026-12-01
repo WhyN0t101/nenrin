@@ -236,3 +236,39 @@ fn rejected_header_reports_no_empty_chunks() {
     assert_eq!(report.status, SourceStatus::Failed);
     assert_eq!(report.chunks_empty, 0);
 }
+
+/// Chunk count the file header declares (u16 at offset 42 of the EVTX file header).
+fn declared_chunks(path: &Path) -> usize {
+    let bytes = std::fs::read(path).expect("read");
+    usize::from(u16::from_le_bytes([bytes[42], bytes[43]]))
+}
+
+#[test]
+fn partial_tail_is_not_counted_as_an_empty_slot() {
+    // 30 whole chunks plus 29_824 bytes: 26 parsed, 1 skipped (the partial tail), so 4 of the
+    // 30 whole slots were never reached. Without the `partial_tail` subtraction this gives 3.
+    let Some((_, report)) = security_cut(Some(HEADER + 30 * CHUNK + 29_824)) else {
+        return;
+    };
+    assert_eq!(
+        (report.chunks_ok, report.chunks_skipped, report.chunks_empty),
+        (26, 1, 4)
+    );
+}
+
+#[test]
+fn truncated_file_ignores_the_partial_tail_when_it_accounts_for_the_missing_chunk() {
+    let Some(path) = sample("security.evtx") else {
+        return;
+    };
+    let declared = declared_chunks(&path);
+    assert!(declared > 3);
+    // Header declares `declared`; `declared - 1` whole chunks plus a partial one is the full
+    // count: damage, but not a short file.
+    let (_, full_count) = security_cut(Some(HEADER + (declared - 1) * CHUNK + 1000)).expect("cut");
+    assert_eq!(count(&full_count, IssueCode::TruncatedChunk), 1);
+    assert_eq!(count(&full_count, IssueCode::TruncatedFile), 0);
+    // One chunk fewer: the partial tail no longer covers the gap.
+    let (_, short) = security_cut(Some(HEADER + (declared - 2) * CHUNK + 1000)).expect("cut");
+    assert_eq!(count(&short, IssueCode::TruncatedFile), 1);
+}
