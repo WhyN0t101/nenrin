@@ -4,6 +4,7 @@
 use std::{
     cell::RefCell,
     fmt::Write as _,
+    path::PathBuf,
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -31,7 +32,7 @@ pub fn watchdog_fired() -> bool {
 struct State {
     started: Instant,
     backend: &'static str,
-    out: Option<String>,
+    out: Option<PathBuf>,
     first_paint: Option<f64>,
     last_frame: Option<Instant>,
     frame_ms: Vec<f64>,
@@ -45,7 +46,7 @@ pub fn start(
     table: Entity<TableState<TimelineDelegate>>,
     started: Instant,
     backend: &'static str,
-    out: Option<String>,
+    out: Option<PathBuf>,
     cx: &mut App,
 ) {
     let state: Shared = Rc::new(RefCell::new(State {
@@ -162,7 +163,7 @@ fn emit(s: &State, text: &str) {
     if let Some(path) = &s.out
         && let Err(error) = std::fs::write(path, text)
     {
-        eprintln!("nenrin: cannot write {path}: {error}");
+        eprintln!("nenrin: cannot write {}: {error}", path.display());
     }
 }
 

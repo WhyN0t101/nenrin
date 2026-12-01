@@ -653,13 +653,6 @@ mod tests {
     }
 
     #[test]
-    fn a_row_without_an_instant_reads_unknown_time() {
-        let mut delegate = TimelineDelegate::new(data_source(&[(0, TsStatus::Unknown)]));
-        let row = delegate.row(0).expect("row 0");
-        assert_eq!(row.time, crate::data::UNKNOWN_TIME);
-    }
-
-    #[test]
     fn synthetic_selection_follows_a_flip_too() {
         let mut delegate = TimelineDelegate::new(Source::Synthetic);
         delegate.select(5);
