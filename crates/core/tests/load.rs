@@ -156,3 +156,100 @@ fn a_file_that_is_not_evtx_is_a_failed_report_not_a_load_error() {
     assert_eq!(loaded.reports.len(), 1);
     assert!(!loaded.issues.is_empty());
 }
+
+#[test]
+fn cancel_during_file_one_stops_before_file_two_is_opened() {
+    let (a, _) = fixtures();
+    let dir = tempfile::tempdir().expect("tempdir");
+    // A directory passes the size lookup but cannot be ingested, so reaching it would give a
+    // `Source` error instead of `Cancelled`.
+    let cancel = AtomicBool::new(false);
+    let result = load_evtx(&[a.as_path(), dir.path()], &cancel, &|_| {
+        cancel.store(true, Ordering::Relaxed);
+    });
+    assert!(matches!(result, Err(LoadError::Cancelled)), "{result:?}");
+}
+
+#[test]
+fn cancel_raised_by_the_last_progress_call_still_cancels() {
+    let (a, _) = fixtures();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    load_evtx(&[&a], &AtomicBool::new(false), &|_| {
+        calls.fetch_add(1, Ordering::Relaxed);
+    })
+    .expect("dry run");
+    let last = calls.load(Ordering::Relaxed);
+    assert!(last >= 2);
+
+    let (seen, cancel) = (
+        std::sync::atomic::AtomicUsize::new(0),
+        AtomicBool::new(false),
+    );
+    let result = load_evtx(&[&a], &cancel, &|_| {
+        if seen.fetch_add(1, Ordering::Relaxed) + 1 == last {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    });
+    assert!(matches!(result, Err(LoadError::Cancelled)), "{result:?}");
+}
+
+#[test]
+fn progress_issue_count_matches_the_reports() {
+    let Some(path) = sample("sample_with_a_bad_chunk_magic.evtx") else {
+        return;
+    };
+    let seen = Mutex::new(Vec::new());
+    let loaded = load_evtx(&[&path], &AtomicBool::new(false), &|p| {
+        seen.lock().expect("lock").push(p.issues);
+    })
+    .expect("load");
+    let in_reports: u64 = loaded
+        .reports
+        .iter()
+        .flat_map(|r| r.issue_counts.values())
+        .sum();
+    assert!(in_reports > 0, "sample must raise issues");
+    let seen = seen.into_inner().expect("lock");
+    assert_eq!(seen.last().copied(), Some(in_reports));
+    // The running count is also live during the file, not only added at its end.
+    let during = &seen[..seen.len() - 1];
+    assert!(during.iter().any(|&n| n > 0), "{seen:?}");
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+}
+
+#[test]
+fn empty_path_list_gives_an_empty_store_and_no_progress() {
+    let called = AtomicBool::new(false);
+    let paths: [&Path; 0] = [];
+    let loaded = load_evtx(&paths, &AtomicBool::new(false), &|_| {
+        called.store(true, Ordering::Relaxed);
+    })
+    .expect("load");
+    assert!(loaded.store.is_empty() && loaded.reports.is_empty() && loaded.issues.is_empty());
+    assert!(!called.load(Ordering::Relaxed));
+}
+
+#[test]
+fn source_ix_is_u16_so_65536_sources_fail_before_any_io() {
+    // Missing paths: any I/O would give `Io`, not `TooManySources`.
+    let paths = vec![Path::new("/no/such/file.evtx"); 65_536];
+    let result = load_evtx(&paths, &AtomicBool::new(false), &|_| {});
+    assert!(
+        matches!(result, Err(LoadError::TooManySources)),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn the_same_path_twice_loads_twice_with_two_source_ix() {
+    // Decision: no deduplication; the caller owns the path list. Each load has its own guard
+    // and report, so the events are doubled and tell the two copies apart by `source_ix`.
+    let (a, _) = fixtures();
+    let (events, _) = ingest_to_vec(&a, IngestParams::default()).expect("ingest");
+    let loaded = load_evtx(&[&a, &a], &AtomicBool::new(false), &|_| {}).expect("load");
+    assert_eq!(loaded.store.len(), 2 * events.len());
+    assert_eq!(loaded.reports.len(), 2);
+    assert_eq!(loaded.reports[0].source_id, loaded.reports[1].source_id);
+    let ix = |row: usize| loaded.store.row(row as u32).expect("row").source_ix();
+    assert_eq!((ix(0), ix(events.len())), (0, 1));
+}

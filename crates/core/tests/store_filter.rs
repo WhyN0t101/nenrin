@@ -261,3 +261,19 @@ fn assumed_timezone_rows_are_ranged_and_ordered_like_known_ones() {
     assert_eq!(all.ids(SortDir::Asc), [2, 1, 0]);
     assert_eq!(all.ids(SortDir::Desc), [0, 1, 2]);
 }
+
+#[test]
+fn final_sigma_in_the_message_matches_a_plain_sigma_query() {
+    // Spec (brief M2a item 3): simple per-char lowercase on both sides, so the final Σ of
+    // ΟΔΟΣ lowercases to σ like the query's σ; `str::to_lowercase` would give ς.
+    let mut e = synth::events(1, 1).remove(0);
+    e.message = "ΟΔΟΣ".into();
+    let store = build(&[e]);
+    let hits = store
+        .filter(&Filter {
+            text: Some("οδοσ".into()),
+            ..Filter::default()
+        })
+        .count();
+    assert_eq!(hits, 1);
+}
