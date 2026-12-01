@@ -121,6 +121,10 @@ pub enum IssueCode {
     RecordInvalid,
     /// A record's XML/JSON rendering lacked the expected structure.
     RecordUnexpectedShape,
+    /// The file ends inside a chunk; the partial chunk is skipped.
+    TruncatedChunk,
+    /// The header declares more chunks than the file holds.
+    TruncatedFile,
     /// File-level problem (header, unreadable input).
     FileInvalid,
     /// File header marks the log dirty (not closed cleanly); records may be missing.
