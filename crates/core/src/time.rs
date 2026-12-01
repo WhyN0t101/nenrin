@@ -37,6 +37,15 @@ pub enum TsStatus {
     Unknown = 4,
 }
 
+impl TsStatus {
+    /// True when `ts_utc_ns` is a usable instant: `Ok`, `AssumedTz` and `AmbiguousTz`.
+    /// `Unknown` and `OutOfRange` rows have none, so the store sorts them last and a time
+    /// range never matches them.
+    pub fn has_instant(self) -> bool {
+        !matches!(self, Self::Unknown | Self::OutOfRange)
+    }
+}
+
 /// A converted instant. `ts_utc_ns` is [`UNKNOWN_NS`] unless `status` is `Ok`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Instant {

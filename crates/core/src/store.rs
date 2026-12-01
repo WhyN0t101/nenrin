@@ -113,7 +113,7 @@ pub struct Store {
     pub(crate) users: Interner,
     pub(crate) domains: Interner,
     pub(crate) order: Vec<u32>,
-    /// `order[..known]` holds rows with an `Ok` timestamp, sorted by time.
+    /// `order[..known]` holds rows whose status has an instant, sorted by time.
     pub(crate) known: usize,
 }
 
@@ -354,7 +354,7 @@ impl StoreBuilder {
             .iter()
             .zip(&s.ts_status)
             .enumerate()
-            .map(|(row, (&ts, &st))| (st != TsStatus::Ok, ts, row as u32))
+            .map(|(row, (&ts, &st))| (!st.has_instant(), ts, row as u32))
             .collect();
         keys.sort_unstable();
         s.known = keys.partition_point(|k| !k.0);
@@ -447,6 +447,19 @@ mod tests {
         let s = b.build();
         assert_eq!(s.order(), &[2, 3, 0, 5, 1, 4]);
         assert_eq!(s.known, 4);
+    }
+
+    #[test]
+    fn assumed_and_ambiguous_timezones_sort_among_known_rows() {
+        let mut b = StoreBuilder::new();
+        b.push(&event(30, TsStatus::Ok, 0)).expect("push");
+        b.push(&event(20, TsStatus::AssumedTz, 1)).expect("push");
+        b.push(&event(i64::MIN, TsStatus::Unknown, 2))
+            .expect("push");
+        b.push(&event(10, TsStatus::AmbiguousTz, 3)).expect("push");
+        let s = b.build();
+        assert_eq!(s.order(), &[3, 1, 0, 2]);
+        assert_eq!(s.known, 3);
     }
 
     #[test]

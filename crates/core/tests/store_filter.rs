@@ -21,13 +21,18 @@ fn lower(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
+/// Rows with no usable instant, written out independently of `TsStatus::has_instant`.
+fn undated(e: &Event) -> bool {
+    matches!(e.ts.status, TsStatus::Unknown | TsStatus::OutOfRange)
+}
+
 /// The predicate the store must reproduce, written the obvious way.
 fn naive_matches(e: &Event, f: &Filter) -> bool {
     let in_set = |set: &[String], v: &Option<String>| {
         set.is_empty() || v.as_ref().is_some_and(|v| set.contains(v))
     };
     f.time_range
-        .is_none_or(|(a, b)| e.ts.status == TsStatus::Ok && (a..=b).contains(&e.ts.ts_utc_ns))
+        .is_none_or(|(a, b)| !undated(e) && (a..=b).contains(&e.ts.ts_utc_ns))
         && (f.event_codes.is_empty() || e.event_code.is_some_and(|c| f.event_codes.contains(&c)))
         && in_set(&f.channels, &e.channel)
         && in_set(&f.providers, &e.provider)
@@ -44,7 +49,7 @@ fn naive_ids(events: &[Event], f: &Filter) -> Vec<u32> {
         .iter()
         .enumerate()
         .filter(|(_, e)| naive_matches(e, f))
-        .map(|(i, e)| (e.ts.status != TsStatus::Ok, e.ts.ts_utc_ns, i as u32))
+        .map(|(i, e)| (undated(e), e.ts.ts_utc_ns, i as u32))
         .collect();
     keys.sort();
     keys.into_iter().map(|k| k.2).collect()
@@ -52,7 +57,7 @@ fn naive_ids(events: &[Event], f: &Filter) -> Vec<u32> {
 
 /// Descending: known timestamps reversed, then the rest in row order (ascending already is).
 fn naive_desc(events: &[Event], asc: &[u32]) -> Vec<u32> {
-    let known = |r: &u32| events[*r as usize].ts.status == TsStatus::Ok;
+    let known = |r: &u32| !undated(&events[*r as usize]);
     let split = asc.iter().position(|r| !known(r)).unwrap_or(asc.len());
     let mut out: Vec<u32> = asc[..split].iter().rev().copied().collect();
     out.extend_from_slice(&asc[split..]);
@@ -233,4 +238,26 @@ fn text_search_has_no_final_sigma_context_rule() {
     };
     // A whole-string `to_lowercase` maps the query "ΑΣ" to "ας" but the message's Σ to "σ".
     assert_eq!((hit("ΑΣ"), hit("Ασ"), hit("ΑΣΤ"), hit("ας")), (1, 1, 1, 0));
+}
+
+#[test]
+fn assumed_timezone_rows_are_ranged_and_ordered_like_known_ones() {
+    let mut events = synth::events(5, 3);
+    for (e, (ts, status)) in events.iter_mut().zip([
+        (300, TsStatus::Ok),
+        (200, TsStatus::AssumedTz),
+        (100, TsStatus::AmbiguousTz),
+    ]) {
+        e.ts.ts_utc_ns = ts;
+        e.ts.status = status;
+    }
+    let store = build(&events);
+    let ranged = store.filter(&Filter {
+        time_range: Some((150, 350)),
+        ..Filter::default()
+    });
+    assert_eq!(ranged.ids(SortDir::Asc), [1, 0]);
+    let all = store.filter(&Filter::default());
+    assert_eq!(all.ids(SortDir::Asc), [2, 1, 0]);
+    assert_eq!(all.ids(SortDir::Desc), [0, 1, 2]);
 }
