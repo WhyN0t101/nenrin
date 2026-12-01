@@ -64,7 +64,14 @@ hyprctl eval 'hl.dispatch(hl.dsp.exec_cmd("sh -c \"timeout 60 '$CARGO_TARGET_DIR
 - Small focused functions, early returns, descriptive names. Comments say why, not what.
 - `thiserror` in libraries, `anyhow` only in `nenrin-app`.
 - No `unwrap`, `expect` or indexing that can panic in parser and store code.
-- Every new logic path and every fix gets a test that fails without it. Tests are deterministic and import constants instead of copying them.
+- Every new logic path and every fix gets a test that fails without it. Tests are deterministic.
+
+## Testing rules
+
+- Tests verify the requirement, not the implementation. Derive expected values from the spec, the ADRs, the brief or the issue, as literals in the test; never from running the code. A snapshot (`insta`) or golden file is code output: before it is accepted, check its contents against the spec or an independent source and say how. Inputs such as sizes and limits may be imported from the code; expected results may not.
+- No trivial tests: do not assert defaults, constants, getters or framework behaviour.
+- Before reporting a test as done, break the code under test (flip a condition, remove a branch), confirm the test fails, then revert the break. Report every test that still passes after a break; do not hide it.
+- Show the new and changed tests next to the code change: the report lists them, and the diff keeps them in the same commit as the code they cover.
 - Docs move with code. Docs are in English; identifiers are in English.
 
 ## Git
