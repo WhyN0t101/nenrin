@@ -31,6 +31,16 @@ Update this table in the same commit as any module change.
 - Build output goes to `$CARGO_TARGET_DIR` (`~/.cache/nenrin-target`); run
   `export CARGO_TARGET_DIR="$HOME/.cache/nenrin-target"` in any new shell. Never create a `target/` inside the repo.
 
+## Running the app window
+
+The owner works on Hyprland. Every run that opens a window (the app, `--bench`) must appear on **workspace 3** without taking focus, and must write its output to a file, because the launcher detaches it:
+
+```bash
+hyprctl dispatch exec "[workspace 3 silent] sh -c '$CARGO_TARGET_DIR/release/nenrin --bench > /tmp/nenrin-run.txt 2>&1'"
+```
+
+Then read the file. A window only receives frames while its workspace is visible, so a run on a hidden workspace never finishes: always wrap it in `timeout`, and say in your report when a run timed out for that reason. Never leave a window open after your run. Ask the orchestrator before running any window if the owner may be on another workspace.
+
 ## Hard rules
 
 1. Evidence is read-only. Never open an input file for writing. Record SHA-256, size and mtime before parsing and compare after (ADR-028).
@@ -54,7 +64,7 @@ Update this table in the same commit as any module change.
 ## Git
 
 - Branches: `type/short-description`. Commits: `TYPE: summary`, uppercase type (`ADD`, `FIX`, `UPDATE`, `REMOVE`, `REFACTOR`, `DOCS`, `TEST`, `CHORE`), imperative, at most 72 characters, one logical change each. No co-author or attribution trailers.
-- Nobody pushes to `main` after the bootstrap commit. Work goes through pull requests that the owner merges.
+- Agents never push. The orchestrator fast-forwards `main` only when CI is green on that exact commit and the audit has no open blocker (owner-approved on 2026-11-30). Work lands on `integrate/<phase>` first.
 - Never force-push, rewrite history or skip hooks.
 
 ## Rules for agents
