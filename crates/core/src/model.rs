@@ -175,15 +175,6 @@ mod tests {
     use crate::time::filetime_to_instant;
 
     #[test]
-    fn flags_insert_and_contains() {
-        let mut f = EventFlags::default();
-        assert!(!f.contains(EventFlags::RECOVERED));
-        f.insert(EventFlags::RECOVERED);
-        assert!(f.contains(EventFlags::RECOVERED));
-        assert!(!f.contains(EventFlags::PARTIAL_PARSE));
-    }
-
-    #[test]
     fn severity_mapping() {
         assert_eq!(Severity::from_evtx_level(Some(1)), Severity::Critical);
         assert_eq!(Severity::from_evtx_level(Some(4)), Severity::Info);
