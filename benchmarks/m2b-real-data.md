@@ -40,3 +40,22 @@ hyprctl eval 'hl.dispatch(hl.dsp.exec_cmd("sh -c \"timeout 90 '$CARGO_TARGET_DIR
 target under 2 s. Frame intervals on the physical display should sit near 16.7 ms.
 
 > Audit 5 note (2026-12-01): the `security_big_sample.evtx` figures (62,031 events, RSS) and the statement that two files showed 1 issue were seen in the agent's session; no screenshot or file backs them, and the issues panel screenshot does not exist yet. Treat them as unverified until the pending window runs are done.
+
+## Orchestrator run on the owner's screen (2026-12-01, workspace 3, `eDP-1` at 60 Hz, scale 1.25)
+
+Merged head `e12de1c` built in release; windows launched on workspace 3 and screenshotted with `grim`; the owner was watching that workspace. Load average 1.5. Interactive checks (keys, clicks, `Ctrl+O`, resize) were not run by the orchestrator; see "Still pending".
+
+| Check | Result | Artifact |
+|---|---|---|
+| `nenrin security.evtx` | Title `security.evtx · 2,261 events`; all eight headers incl. Message; ascending time with the sort arrow; status bar `2,261 of 2,261 · memory 104 MB · UTC` and `1 issue` | `m2b-owner-security.png` |
+| Two files (`security.evtx` and `sample_with_a_bad_chunk_magic.evtx`) | `security.evtx +1 · 2,562 events`, `8 issues`; 2,262 = 2,261 + 301 matches the core report for the bad-chunk file | `m2b-owner-twofiles.png` |
+| Relative path that does not resolve (app does not start in the repo folder) | Empty state kept, red status message `Could not open: cannot read tests/samples/security.evtx: No such file or directory (os error 2)`, Dismiss button | `m2b-owner-open-error.png` |
+| `--bench` with `security.evtx`, 3 runs | first paint 0.362, 0.349, 0.350 s; frame interval p50 16.67 ms, p95 16.99, 17.02, 17.02 ms, p99 17.17 to 17.37 ms; 1,200 frames; peak RSS 101 to 102 MiB; backend Wayland | `/tmp` output files (numbers copied here) |
+
+The frame interval equals the 60 Hz refresh interval (16.67 ms) with at most 0.4 ms jitter: no dropped frames. Render cost per frame is not measured separately. Release binary size: 238 MB (plan target under 60 MB; open in `docs/findings.md`).
+
+Observed and already tracked: Level reads `Unknown` for every Security event (level 0; audit 5 finding 14); the User column shows group names for events 4731 and 4735 (ADR-032, M2c).
+
+## Still pending (owner or later)
+
+Keys `j`, `k`, `g g`, `G`, `Ctrl+C`; row click and the amber bar; click the Time header and see the same event keep the bar; the issues panel (click `1 issue`); `Ctrl+O` and the Open button prompt; Cancel during `security_big_sample.evtx`; the Message header after a manual window resize; a file whose name is not UTF-8.
