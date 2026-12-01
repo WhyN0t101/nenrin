@@ -4,6 +4,8 @@
 
 mod assets;
 mod bench;
+mod data;
+mod loader;
 mod rows;
 mod severity;
 mod shell;
@@ -13,8 +15,8 @@ mod theme;
 use std::{process::ExitCode, time::Instant};
 
 use gpui_kit::{
-    AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, component::TitleBar, px,
-    size,
+    AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
+    component::TitleBar, px, size,
 };
 
 const APP_ID: &str = "nenrin";
@@ -27,6 +29,8 @@ struct Cli {
     synthetic: bool,
     /// Also write the bench report to this file; stdout is lost under `windows_subsystem`.
     out: Option<String>,
+    /// `.evtx` files to open at start.
+    files: Vec<std::path::PathBuf>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
@@ -37,7 +41,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "--bench" => cli.bench = true,
             "--synthetic" => cli.synthetic = true,
             "--out" => cli.out = Some(args.next().ok_or("--out needs a path")?),
-            other => return Err(format!("unknown argument: {other}")),
+            flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}")),
+            file => cli.files.push(file.into()),
         }
     }
     Ok(cli)
@@ -48,7 +53,9 @@ fn main() -> ExitCode {
     let cli = match parse_args(std::env::args().skip(1)) {
         Ok(cli) => cli,
         Err(message) => {
-            eprintln!("nenrin: {message}\nusage: nenrin [--synthetic] [--bench [--out FILE]]");
+            eprintln!(
+                "nenrin: {message}\nusage: nenrin [FILE.evtx...] [--synthetic] [--bench [--out FILE]]"
+            );
             return ExitCode::from(2);
         }
     };
@@ -62,6 +69,7 @@ fn main() -> ExitCode {
             }
             theme::install(cx);
             table::bind_keys(cx);
+            cx.bind_keys([KeyBinding::new("ctrl-o", shell::OpenFiles, None)]);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -86,13 +94,19 @@ fn main() -> ExitCode {
             let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| {
                     if show_table {
-                        shell::Shell::with_table(window, cx)
+                        shell::Shell::with_synthetic(window, cx)
                     } else {
-                        shell::Shell::empty()
+                        shell::Shell::new(window, cx)
                     }
                 })
             })
             .expect("failed to open window");
+            if !cli.files.is_empty() {
+                let files = cli.files.clone();
+                let _ = window.update(cx, |_, window, cx| {
+                    view.update(cx, |shell, cx| shell.open_paths(files, window, cx));
+                });
+            }
             if cli.bench {
                 let Some(table) = view.read(cx).table(cx) else {
                     return;
@@ -130,5 +144,14 @@ mod tests {
     fn unknown_and_incomplete_arguments_are_errors() {
         assert!(parse(&["--nope"]).is_err());
         assert!(parse(&["--out"]).is_err());
+    }
+
+    #[test]
+    fn bare_arguments_are_files_to_open_in_order() {
+        let cli = parse(&["a.evtx", "--synthetic", "b.evtx"]).expect("valid");
+        assert_eq!(
+            cli.files,
+            [std::path::PathBuf::from("a.evtx"), "b.evtx".into()]
+        );
     }
 }

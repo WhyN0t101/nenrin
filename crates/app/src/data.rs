@@ -1,0 +1,184 @@
+//! A loaded set of EVTX files as the table sees it: the core store, its full-result order,
+//! and the text of one row. The synthetic rows of the spike stay in `rows.rs`.
+
+use std::path::PathBuf;
+
+use nenrin_core::{
+    filter::{Filter, FilterResult, SortDir},
+    load::Loaded,
+    store::RowView,
+};
+
+use crate::rows::{Row, format_utc};
+
+/// Shown in the Time column when the store holds no usable instant for the row (plan 3.2).
+pub const UNKNOWN_TIME: &str = "unknown time";
+
+const NANOS_PER_SEC: i64 = 1_000_000_000;
+/// FILETIME ticks are 100 ns, so seven fractional digits.
+const NANOS_PER_TICK: i64 = 100;
+
+pub struct Dataset {
+    pub loaded: Loaded,
+    pub paths: Vec<PathBuf>,
+    result: FilterResult,
+}
+
+impl Dataset {
+    pub fn new(loaded: Loaded, paths: Vec<PathBuf>) -> Self {
+        let result = loaded.store.filter(&Filter::default());
+        Self {
+            loaded,
+            paths,
+            result,
+        }
+    }
+
+    /// Rows shown (all of them until the filter bar exists).
+    pub fn shown(&self) -> usize {
+        self.result.count()
+    }
+
+    pub fn total(&self) -> usize {
+        self.loaded.store.len()
+    }
+
+    /// Store row id shown at display position `pos` for `dir`.
+    pub fn id_at(&self, pos: usize, dir: SortDir) -> Option<u32> {
+        self.result.rows(dir, pos..pos + 1).first().copied()
+    }
+
+    /// Display position of store row `id` for `dir`. Linear; called on a sort flip, not per frame.
+    pub fn position_of(&self, id: u32, dir: SortDir) -> Option<usize> {
+        self.result
+            .rows(dir, 0..self.result.count())
+            .iter()
+            .position(|&candidate| candidate == id)
+    }
+
+    pub fn row(&self, id: u32) -> Option<Row> {
+        self.loaded.store.row(id).map(|view| row_text(&view))
+    }
+
+    /// Issues counted by the parser (exact), not the capped stored list.
+    pub fn issue_total(&self) -> u64 {
+        self.loaded
+            .reports
+            .iter()
+            .flat_map(|report| report.issue_counts.values())
+            .sum()
+    }
+}
+
+/// `YYYY-MM-DD HH:MM:SS.fffffff` UTC for an instant in nanoseconds.
+pub fn format_instant(ns: i64) -> String {
+    let secs = ns.div_euclid(NANOS_PER_SEC);
+    let ticks = ns.rem_euclid(NANOS_PER_SEC) / NANOS_PER_TICK;
+    format_utc(secs, ticks as u32)
+}
+
+/// `DOMAIN\user`, or whichever half exists.
+fn account(user: Option<&str>, domain: Option<&str>) -> String {
+    match (domain, user) {
+        (Some(domain), Some(user)) => format!("{domain}\\{user}"),
+        (None, Some(user)) => user.to_string(),
+        (Some(domain), None) => domain.to_string(),
+        (None, None) => String::new(),
+    }
+}
+
+fn row_text(view: &RowView<'_>) -> Row {
+    let time = if view.ts_status().has_instant() {
+        format_instant(view.ts_utc_ns())
+    } else {
+        UNKNOWN_TIME.to_string()
+    };
+    Row {
+        time,
+        severity: view.severity(),
+        event_id: view.event_code(),
+        provider: view.provider().unwrap_or_default().to_string(),
+        channel: view.channel().unwrap_or_default().to_string(),
+        computer: view.host().unwrap_or_default().to_string(),
+        user: account(view.user(), view.domain()),
+        message: view.message().to_string(),
+    }
+}
+
+/// A dataset of one event per `(ts_utc_ns, status)`, row id = position in `rows`.
+#[cfg(test)]
+pub fn test_dataset(rows: &[(i64, nenrin_core::time::TsStatus)]) -> Dataset {
+    use nenrin_core::{
+        model::{Event, Locator, Provenance, Severity},
+        store::StoreBuilder,
+        time::{Instant, TsPrecision},
+    };
+    let mut builder = StoreBuilder::new();
+    for (id, (ts, status)) in rows.iter().enumerate() {
+        let event = Event {
+            ts: Instant {
+                ts_utc_ns: *ts,
+                precision: TsPrecision::Ns100,
+                status: *status,
+            },
+            ts_raw: id as u64,
+            tz_offset_min: Some(0),
+            event_code: Some(4624),
+            provider: Some("P".into()),
+            channel: Some("Security".into()),
+            host: Some("H".into()),
+            user: None,
+            domain: None,
+            level: Some(4),
+            severity: Severity::Info,
+            message: format!("msg {id}"),
+            provenance: Provenance {
+                source_id: [0; 16],
+                source_ix: 0,
+                locator: Locator {
+                    chunk_index: 0,
+                    event_record_id: id as u64,
+                },
+                ingest_run: 0,
+                parser_version: 0,
+                flags: Default::default(),
+            },
+        };
+        builder.push(&event).expect("push");
+    }
+    let loaded = Loaded {
+        store: builder.build(),
+        reports: Vec::new(),
+        issues: Vec::new(),
+    };
+    Dataset::new(loaded, Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instants_print_with_seven_fraction_digits() {
+        // 2024-01-01T00:00:00Z is 1_704_067_200 s after the Unix epoch; +123_456_700 ns is
+        // 1_234_567 ticks of 100 ns.
+        assert_eq!(
+            format_instant(1_704_067_200 * 1_000_000_000 + 123_456_700),
+            "2024-01-01 00:00:00.1234567"
+        );
+    }
+
+    #[test]
+    fn instants_before_1970_floor_toward_the_past() {
+        // One tick before the Unix epoch is 23:59:59.9999999 on 1969-12-31.
+        assert_eq!(format_instant(-100), "1969-12-31 23:59:59.9999999");
+    }
+
+    #[test]
+    fn account_joins_domain_and_user_with_a_backslash() {
+        assert_eq!(account(Some("jdoe"), Some("CORP")), "CORP\\jdoe");
+        assert_eq!(account(Some("jdoe"), None), "jdoe");
+        assert_eq!(account(None, Some("CORP")), "CORP");
+        assert_eq!(account(None, None), "");
+    }
+}
