@@ -69,23 +69,44 @@ Report: `docs/audits/audit-4-m2a.md`. Verdict: merge as is. Agent reports: `docs
 
 | Finding | Severity | Status |
 |---|---|---|
-| 1 Message column header not drawn (blank in the screenshots) | medium | scheduled: M2b, first task, before U2 shows real data. Audit's best explanation: header column range (`state.rs:2285-2330`) ends one column early; unverified |
-| 2 Message-side per-char lowercase revert survives (sigma test never ends a word in Σ) | low | scheduled: next core round (`ΟΔΟΣ` against `οδοσ`) |
-| 3 Cancel checks in the loader are each removable alone | low | scheduled: next core round |
-| 4 Progress `issues` count unguarded | low | scheduled: next core round |
-| 5 Loader: empty list, 65,536 sources and duplicate paths untested (duplicates load twice) | low | scheduled: next core round; decide and document duplicates |
-| 6 `Instant` doc contradicts `has_instant` for `AssumedTz` | low | open: reword, no v0.1 producer |
+| 1 Message column header not drawn (blank in the screenshots) | medium | fixed in M2b (`c2427be`, re-render for four frames after start and resize); window-verified on a headless output only, no automated guard (a draw test survived its break and was removed); owner-screen check pending; see audit 5 §5 |
+| 2 Message-side per-char lowercase revert survives (sigma test never ends a word in Σ) | low | fixed (M2b `11204da`) |
+| 3 Cancel checks in the loader are each removable alone | low | fixed (M2b `11204da`, one test per check) |
+| 4 Progress `issues` count unguarded | low | fixed (M2b `11204da`) |
+| 5 Loader: empty list, 65,536 sources and duplicate paths untested (duplicates load twice) | low | fixed (M2b `11204da`); duplicates load twice, documented; the 65,535-source boundary is still untested (audit 5 finding 11a) |
+| 6 `Instant` doc contradicts `has_instant` for `AssumedTz` | low | fixed (M2b `0fd5b51`) |
 | 7 Loader progress counts the partial tail early; not linear | low | accepted |
 | 8 `⏎` glyph is not muted | low | open: needs a text run, U2 |
-| 9 Selection index moves to another event when the sort flips | low | scheduled: M2b (U2) |
-| 10 `is_truncated` counts chars, wide glyphs differ | low | scheduled: M2b (U2) |
-| 11 `source_index` reverses all rows; U2 must page through core `FilterResult` (unknown last) | info | scheduled: M2b brief |
+| 9 Selection index moves to another event when the sort flips | low | fixed (M2b `9108e41`) |
+| 10 `is_truncated` counts chars, wide glyphs differ | low | fixed (M2b `9108e41`; range tables, not full Unicode width data) |
+| 11 `source_index` reverses all rows; U2 must page through core `FilterResult` (unknown last) | info | fixed (M2b `9108e41`) |
 | 12 Sample tests pass silently when samples are missing locally | info | accepted: CI fails them |
 | 13 `cargo test -p nenrin-app --lib` has no lib target | info | accepted: use `--bin nenrin` |
 | 14 `--out PATH` writes any path; `expect` on window creation | info | accepted |
 | 15 Ledger lagged | info | fixed (this commit) |
 | 16 Dark control line below 3:1 on raised, hover, selected (same as audit 3 F11) | low | open: design agent |
 | Release binary is 234 MB (plan target under 60 MB; `debug = 1` in the release profile) | medium | open: measure and decide before any release build |
+
+## Audit 5: M2b (`3ac7896`, comprehensive tier)
+
+Report: `docs/audits/audit-5-m2b.md`. Verdict: merge after small fixes (done). Agent reports: `docs/reports/m2b-core.md`, `docs/reports/m2b-app.md`. 46 break tests were run on a copy; no evidence-safety blocker; the time arithmetic was checked with python.
+
+| Finding | Severity | Status |
+|---|---|---|
+| 1 `row_text` (store fields to cells) untested; five breaks passed | medium | fixed (`e589baf`) |
+| 2 `std::env::args()` panics on a non-UTF-8 file name | medium | fixed (`4d2268d`, `args_os`) |
+| 3 A non-EVTX file replaces the table with an empty one instead of keeping the previous state | medium | scheduled: M2c (with the filter bar) |
+| 4 A loader-thread panic looked like a cancel | low | fixed (`6f0c6f8`) |
+| 5 Header fix has no automated guard; "four frames" found by trial | low | open: window check on the owner's screen; better trigger is measuring the table bounds |
+| 6 Unknown time not muted, raw value not shown | low | scheduled: M2c (inspector shows `ts_raw`) |
+| 7 `--out` could overwrite an input file | low | fixed (`4d2268d`) |
+| 8 `position_of` scans all rows on a sort flip | low | open: measure at 5M |
+| 9 Commit subject of `c2427be` is 73 characters | low | accepted |
+| 10 Real-data table shows the group as `user` (known-wrong attribution, ADR-032) | low | scheduled: M2c |
+| 11 Test gaps: 65,535 sources, `issue_label(2)`, `issue_total` | low | `issue_label` and `issue_total` fixed (`e589baf`); the 65,535-source test is scheduled: next core round |
+| 12 Ledger lagged; benchmark note cites numbers with no artifact | info | fixed (this commit; numbers marked) |
+| 13 Opening during a load briefly builds two stores | info | open: measure RSS after a reload |
+| 14 Level 0 shows `Unknown` | info | open: owner decision on the word |
 
 ## Standing items (not tied to one audit)
 
