@@ -9,10 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::component::table::TableState;
+use gpui_kit::component::table::{TableDelegate as _, TableState};
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, Window};
 
-use crate::{rows::ROW_COUNT, table::TimelineDelegate};
+use crate::table::TimelineDelegate;
 
 /// Rows scrolled per frame: fast enough to replace every visible row each frame.
 const ROWS_PER_FRAME: usize = 1000;
@@ -93,7 +93,8 @@ fn tick(window: &mut Window, table: Entity<TableState<TimelineDelegate>>, state:
             cx.quit();
             return;
         }
-        let row = state.borrow().frames * ROWS_PER_FRAME % ROW_COUNT;
+        let rows = table.read(cx).delegate().rows_count(cx).max(1);
+        let row = state.borrow().frames * ROWS_PER_FRAME % rows;
         table.update(cx, |table, cx| table.scroll_to_row(row, cx));
         tick(window, table, state);
     });
