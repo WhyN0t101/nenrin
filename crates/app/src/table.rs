@@ -40,6 +40,8 @@ const CELL_PADDING_X: f32 = 8.0;
 const CHAR_ADVANCE: f32 = 7.8;
 const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 const TOOLTIP_MAX_CHARS: usize = 2000;
+/// Frames to keep re-rendering the table after a layout change so its header range settles.
+const FRAMES_AFTER_LAYOUT_CHANGE: usize = 4;
 const KEY_CONTEXT: &str = "DataTable";
 
 actions!(nenrin, [CopyRow]);
@@ -431,10 +433,25 @@ impl TableDelegate for TimelineDelegate {
     }
 }
 
+fn refresh_header(
+    table: &Entity<TableState<TimelineDelegate>>,
+    frames: usize,
+    window: &mut Window,
+) {
+    if frames == 0 {
+        return;
+    }
+    let table = table.clone();
+    window.on_next_frame(move |window, cx| {
+        table.update(cx, |_, cx| cx.notify());
+        refresh_header(&table, frames - 1, window);
+    });
+}
+
 /// The table plus the actions that act on its selection.
 pub struct Timeline {
     table: Entity<TableState<TimelineDelegate>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Timeline {
@@ -472,9 +489,18 @@ impl Timeline {
                 table.scroll_to_row(ix, cx);
             });
         });
+        // The header draws only the columns that fit the table bounds measured in an earlier
+        // frame (gpui-component table/state.rs, `calculate_visible_leaf_col_range`). A table
+        // created while the window still has its first size keeps a stale range, so the
+        // right-hand headers (Message) vanish; re-render for a few frames at start and after
+        // every window resize.
+        refresh_header(&table, FRAMES_AFTER_LAYOUT_CHANGE, window);
+        let resize = cx.observe_window_bounds(window, |this, window, _| {
+            refresh_header(&this.table, FRAMES_AFTER_LAYOUT_CHANGE, window);
+        });
         Self {
             table,
-            _subscriptions: [subscription, follow],
+            _subscriptions: [subscription, follow, resize],
         }
     }
 
