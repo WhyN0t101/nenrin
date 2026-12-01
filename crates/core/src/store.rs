@@ -216,6 +216,33 @@ impl StoreBuilder {
         Self::default()
     }
 
+    /// Reserves for `rows` events and `arena_bytes` of message text, which avoids the
+    /// transient doubling of every column while growing.
+    pub fn with_capacity(rows: usize, arena_bytes: usize) -> Self {
+        let mut b = Self::default();
+        let s = &mut b.store;
+        s.ts_utc_ns.reserve_exact(rows);
+        s.ts_raw.reserve_exact(rows);
+        s.ts_status.reserve_exact(rows);
+        s.ts_precision.reserve_exact(rows);
+        s.source_ix.reserve_exact(rows);
+        s.chunk_index.reserve_exact(rows);
+        s.event_record_id.reserve_exact(rows);
+        s.event_code.reserve_exact(rows);
+        s.provider.reserve_exact(rows);
+        s.channel.reserve_exact(rows);
+        s.host.reserve_exact(rows);
+        s.user.reserve_exact(rows);
+        s.domain.reserve_exact(rows);
+        s.level.reserve_exact(rows);
+        s.severity.reserve_exact(rows);
+        s.flags.reserve_exact(rows);
+        s.msg_offset.reserve_exact(rows);
+        s.msg_len.reserve_exact(rows);
+        s.arena.reserve_exact(arena_bytes);
+        b
+    }
+
     pub fn len(&self) -> usize {
         self.store.len()
     }
@@ -397,6 +424,26 @@ mod tests {
         let mut b = StoreBuilder::new();
         b.push(&e).expect("push");
         assert_eq!(b.build().row(0).expect("row").level(), Some(255));
+    }
+
+    #[test]
+    fn pre_sized_builder_gives_the_same_store() {
+        let build = |mut b: StoreBuilder| {
+            for i in 0..4 {
+                b.push(&event(40 - i, TsStatus::Ok, i as u64))
+                    .expect("push");
+            }
+            b.build()
+        };
+        let (a, b) = (
+            build(StoreBuilder::new()),
+            build(StoreBuilder::with_capacity(1, 0)),
+        );
+        assert_eq!(a.order(), b.order());
+        assert_eq!(
+            a.row(2).expect("row").message(),
+            b.row(2).expect("row").message()
+        );
     }
 
     #[test]
