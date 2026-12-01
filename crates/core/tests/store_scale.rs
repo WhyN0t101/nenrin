@@ -47,7 +47,7 @@ fn replicate(base: &[Event], rows: usize) -> Store {
     let mut builder = if std::env::var_os("NO_RESERVE").is_some() {
         StoreBuilder::new()
     } else {
-        StoreBuilder::with_capacity(rows, per_copy * rows.div_ceil(base.len()))
+        StoreBuilder::with_capacity(rows, per_copy * rows.div_ceil(base.len())).expect("reserve")
     };
     let mut scratch = base[0].clone();
     for copy in 0..rows.div_ceil(base.len()) {
