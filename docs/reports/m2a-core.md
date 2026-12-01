@@ -15,7 +15,7 @@ Branch `claude/core-m2a-d37eef`, cut from `integrate/m2a`, merged with `main` fi
 
 ## Tests
 
-Before 60 (36 lib, 6 + 13 + 5 integration). After 77 passed, 2 ignored (unchanged ignores). Added: 1 (F1 page/boundary assertions inside existing tests, plus no new fn), 2 (F2), 1 (F3), 5 (F4/F5/F9), 2 (F6), 7 (load).
+Before 60 (36 lib, 6 + 13 + 5 integration). After 77 passed, 2 ignored (unchanged ignores). Added 17: F1 0 new functions (existing tests changed, boundary-page assertions added), 2 (F2), 1 (F3), 5 (F4/F5/F9), 2 (F6), 7 (load).
 
 ## Revert proofs (each seen failing, then restored)
 
