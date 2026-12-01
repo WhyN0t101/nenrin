@@ -11,11 +11,10 @@ use std::ops::Range;
 use memchr::memmem;
 
 use crate::store::{ABSENT, Interner, Store};
-use crate::time::TsStatus;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Filter {
-    /// Inclusive `(from, to)` in ns UTC. Rows without an `Ok` timestamp never match a range.
+    /// Inclusive `(from, to)` in ns UTC. Rows whose status is `Unknown` or `OutOfRange` never match a range.
     pub time_range: Option<(i64, i64)>,
     pub event_codes: Vec<u32>,
     pub channels: Vec<String>,
@@ -163,12 +162,15 @@ impl Store {
             })
             .collect();
         // Known rows precede the rest in `order`, and filtering keeps that order.
-        let known =
-            ids.partition_point(|&row| self.ts_status.get(row as usize) == Some(&TsStatus::Ok));
+        let known = ids.partition_point(|&row| {
+            self.ts_status
+                .get(row as usize)
+                .is_some_and(|st| st.has_instant())
+        });
         FilterResult { ids, known }
     }
 
-    /// Slice of the time order holding rows with `from <= ts <= to` and an `Ok` timestamp.
+    /// Slice of the time order holding rows with `from <= ts <= to` and a timestamp that has an instant.
     fn rows_in_range(&self, (from, to): (i64, i64)) -> &[u32] {
         let known = self.order.get(..self.known).unwrap_or_default();
         let ts = |row: &u32| {
