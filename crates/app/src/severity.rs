@@ -1,0 +1,122 @@
+//! EVTX severity words, shapes and colours (UI plan section 6.4).
+//! The word is always shown beside the shape; neither shape nor colour stands alone.
+
+use gpui_kit::{
+    App, Hsla, IntoElement, ParentElement as _, Styled as _, component::theme::Theme, div, px, svg,
+};
+use nenrin_core::model::Severity;
+
+use crate::theme::{Palette, color};
+
+/// The EVTX word for a level. `Unknown` covers a missing or unrecognised level.
+pub fn label(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Critical => "Critical",
+        Severity::High => "Error",
+        Severity::Medium => "Warning",
+        Severity::Info => "Information",
+        Severity::Low => "Verbose",
+        Severity::Unknown => "Unknown",
+    }
+}
+
+pub fn icon_path(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Critical => "severity/critical.svg",
+        Severity::High => "severity/error.svg",
+        Severity::Medium => "severity/warning.svg",
+        Severity::Info => "severity/information.svg",
+        Severity::Low => "severity/verbose.svg",
+        Severity::Unknown => "severity/unknown.svg",
+    }
+}
+
+fn hex(palette: &Palette, severity: Severity, muted: u32) -> u32 {
+    match severity {
+        Severity::Critical => palette.critical,
+        Severity::High => palette.error,
+        Severity::Medium => palette.warning,
+        Severity::Info => palette.information,
+        Severity::Low => palette.verbose,
+        Severity::Unknown => muted,
+    }
+}
+
+pub fn tint(severity: Severity, dark: bool) -> Hsla {
+    let palette = Palette::for_mode(dark);
+    color(hex(palette, severity, palette.muted))
+}
+
+/// Shape (10 px, vertically centred) followed by the word.
+pub fn marker(severity: Severity, cx: &App) -> impl IntoElement {
+    let tint = tint(severity, Theme::global(cx).is_dark());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            svg()
+                .path(icon_path(severity))
+                .size(px(10.))
+                .flex_shrink_0()
+                .text_color(tint),
+        )
+        .child(label(severity))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [Severity; 6] = [
+        Severity::Critical,
+        Severity::High,
+        Severity::Medium,
+        Severity::Info,
+        Severity::Low,
+        Severity::Unknown,
+    ];
+
+    #[test]
+    fn evtx_levels_map_to_the_plan_words() {
+        let words: Vec<_> = [Some(1), Some(2), Some(3), Some(4), Some(5), None, Some(9)]
+            .into_iter()
+            .map(|level| label(Severity::from_evtx_level(level)))
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "Critical",
+                "Error",
+                "Warning",
+                "Information",
+                "Verbose",
+                "Unknown",
+                "Unknown"
+            ]
+        );
+    }
+
+    #[test]
+    fn every_severity_has_its_own_shape_and_word() {
+        let mut paths: Vec<_> = ALL.iter().map(|s| icon_path(*s)).collect();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), ALL.len());
+        let mut words: Vec<_> = ALL.iter().map(|s| label(*s)).collect();
+        words.sort();
+        words.dedup();
+        assert_eq!(words.len(), ALL.len());
+    }
+
+    #[test]
+    fn shapes_are_bundled() {
+        use gpui_kit::AssetSource as _;
+        for severity in ALL {
+            let loaded = crate::assets::AppAssets
+                .load(icon_path(severity))
+                .expect("load");
+            assert!(loaded.is_some(), "{}", icon_path(severity));
+        }
+    }
+}

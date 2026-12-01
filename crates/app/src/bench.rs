@@ -1,55 +1,95 @@
 //! `--bench`: scroll the table frame by frame and report frame-interval percentiles.
+//! A watchdog ends the run when no frame arrives, as on a hidden Wayland workspace.
 
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{
+    cell::RefCell,
+    fmt::Write as _,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
-use gpui_kit::{component::table::TableState, *};
+use gpui_kit::component::table::TableState;
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, Window};
 
-use crate::{TimelineDelegate, rows::ROW_COUNT};
+use crate::{rows::ROW_COUNT, table::TimelineDelegate};
 
 /// Rows scrolled per frame: fast enough to replace every visible row each frame.
 const ROWS_PER_FRAME: usize = 1000;
 const FRAMES: usize = 1200;
 /// Frames dropped before measuring, so shader and glyph-cache warm-up is excluded.
 const WARMUP_FRAMES: usize = 60;
+/// The run is abandoned when this long passes with no new frame.
+const WATCHDOG: Duration = Duration::from_secs(60);
+
+static WATCHDOG_FIRED: AtomicBool = AtomicBool::new(false);
+
+pub fn watchdog_fired() -> bool {
+    WATCHDOG_FIRED.load(Ordering::Relaxed)
+}
 
 struct State {
     started: Instant,
     backend: &'static str,
+    out: Option<String>,
     first_paint: Option<f64>,
     last_frame: Option<Instant>,
     frame_ms: Vec<f64>,
     frames: usize,
 }
 
+type Shared = Rc<RefCell<State>>;
+
 pub fn start(
     window: AnyWindowHandle,
     table: Entity<TableState<TimelineDelegate>>,
     started: Instant,
     backend: &'static str,
+    out: Option<String>,
     cx: &mut App,
 ) {
-    let state = Rc::new(RefCell::new(State {
+    let state: Shared = Rc::new(RefCell::new(State {
         started,
         backend,
+        out,
         first_paint: None,
         last_frame: None,
         frame_ms: Vec::with_capacity(FRAMES),
         frames: 0,
     }));
-    cx.update_window(window, |_, window, _| tick(window, table, state))
-        .expect("bench window is open");
+    spawn_watchdog(state.clone(), cx);
+    if let Err(error) = cx.update_window(window, |_, window, _| tick(window, table, state)) {
+        eprintln!("nenrin: bench window is gone: {error}");
+        cx.quit();
+    }
 }
 
-fn tick(
-    window: &mut Window,
-    table: Entity<TableState<TimelineDelegate>>,
-    state: Rc<RefCell<State>>,
-) {
+fn spawn_watchdog(state: Shared, cx: &mut App) {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        loop {
+            let seen = state.borrow().frames;
+            cx.background_executor().timer(WATCHDOG).await;
+            if state.borrow().frames != seen {
+                continue;
+            }
+            let message = format!(
+                "watchdog: no frame for {} s; is the window on a visible workspace?",
+                WATCHDOG.as_secs()
+            );
+            emit(&state.borrow(), &message);
+            WATCHDOG_FIRED.store(true, Ordering::Relaxed);
+            cx.update(|cx| cx.quit());
+            return;
+        }
+    })
+    .detach();
+}
+
+fn tick(window: &mut Window, table: Entity<TableState<TimelineDelegate>>, state: Shared) {
     window.on_next_frame(move |window, cx| {
-        let now = Instant::now();
-        let done = record(&mut state.borrow_mut(), now);
+        let done = record(&mut state.borrow_mut(), Instant::now());
         if done {
-            report(&state.borrow());
+            emit(&state.borrow(), &report(&state.borrow()));
             cx.quit();
             return;
         }
@@ -75,6 +115,7 @@ fn record(s: &mut State, now: Instant) -> bool {
     s.frame_ms.len() >= FRAMES
 }
 
+/// Nearest-rank percentile of an ascending, non-empty slice.
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     let ix = ((sorted.len() as f64 * p).ceil() as usize).saturating_sub(1);
     sorted[ix.min(sorted.len() - 1)]
@@ -88,22 +129,98 @@ fn proc_status_mib(field: &str) -> Option<f64> {
     Some(kib / 1024.0)
 }
 
-fn report(s: &State) {
+fn report(s: &State) -> String {
     let mut sorted = s.frame_ms.clone();
     sorted.sort_by(f64::total_cmp);
-    println!("nenrin: {}", nenrin_core::VERSION);
-    println!("backend: {}", s.backend);
-    println!("first_paint_s: {:.3}", s.first_paint.unwrap_or(f64::NAN));
-    println!("frames: {}", sorted.len());
-    println!("frame_ms_p50: {:.2}", percentile(&sorted, 0.50));
-    println!("frame_ms_p95: {:.2}", percentile(&sorted, 0.95));
-    println!("frame_ms_p99: {:.2}", percentile(&sorted, 0.99));
-    println!(
-        "rss_mib: {:.0}",
-        proc_status_mib("VmRSS:").unwrap_or(f64::NAN)
+    let mut text = String::new();
+    let mut line = |label: &str, value: String| {
+        let _ = writeln!(text, "{label}: {value}");
+    };
+    line("nenrin", nenrin_core::VERSION.to_string());
+    line("backend", s.backend.to_string());
+    line(
+        "first_paint_s",
+        format!("{:.3}", s.first_paint.unwrap_or(f64::NAN)),
     );
-    println!(
-        "peak_rss_mib: {:.0}",
-        proc_status_mib("VmHWM:").unwrap_or(f64::NAN)
-    );
+    line("frames", sorted.len().to_string());
+    for (label, p) in [("p50", 0.50), ("p95", 0.95), ("p99", 0.99)] {
+        line(
+            &format!("frame_ms_{label}"),
+            format!("{:.2}", percentile(&sorted, p)),
+        );
+    }
+    let mib = |field| proc_status_mib(field).unwrap_or(f64::NAN);
+    line("rss_mib", format!("{:.0}", mib("VmRSS:")));
+    line("peak_rss_mib", format!("{:.0}", mib("VmHWM:")));
+    text
+}
+
+/// Stdout for a terminal, and the `--out` file for a build with no console.
+fn emit(s: &State, text: &str) {
+    println!("{text}");
+    if let Some(path) = &s.out
+        && let Err(error) = std::fs::write(path, text)
+    {
+        eprintln!("nenrin: cannot write {path}: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentile_uses_nearest_rank() {
+        let data: Vec<f64> = (1..=100).map(f64::from).collect();
+        assert_eq!(percentile(&data, 0.50), 50.0);
+        assert_eq!(percentile(&data, 0.95), 95.0);
+        assert_eq!(percentile(&data, 0.99), 99.0);
+        assert_eq!(percentile(&[7.0], 0.99), 7.0);
+    }
+
+    fn state() -> State {
+        State {
+            started: Instant::now(),
+            backend: "test",
+            out: None,
+            first_paint: None,
+            last_frame: None,
+            frame_ms: Vec::new(),
+            frames: 0,
+        }
+    }
+
+    #[test]
+    fn warmup_frames_are_not_measured() {
+        let mut s = state();
+        let t0 = Instant::now();
+        for i in 0..=(WARMUP_FRAMES + 3) {
+            record(&mut s, t0 + Duration::from_millis(16 * i as u64));
+        }
+        assert_eq!(s.frame_ms.len(), 3);
+    }
+
+    #[test]
+    fn the_run_ends_after_the_requested_frames() {
+        let mut s = state();
+        let t0 = Instant::now();
+        let mut ended_at = None;
+        for i in 0..(WARMUP_FRAMES + FRAMES + 5) {
+            if record(&mut s, t0 + Duration::from_millis(16 * i as u64)) {
+                ended_at = Some(i);
+                break;
+            }
+        }
+        assert_eq!(ended_at, Some(WARMUP_FRAMES + FRAMES));
+    }
+
+    #[test]
+    fn report_has_every_key() {
+        let mut s = state();
+        s.frame_ms = vec![16.6, 16.7];
+        let text = report(&s);
+        for key in ["backend", "first_paint_s", "frame_ms_p95", "peak_rss_mib"] {
+            assert!(text.contains(key), "{key}");
+        }
+    }
 }

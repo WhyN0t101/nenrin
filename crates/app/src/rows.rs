@@ -1,6 +1,8 @@
 //! Deterministic synthetic rows, generated from the row index only.
 //! Nothing is stored per row, so 5,000,000 rows cost no memory.
 
+use nenrin_core::model::Severity;
+
 /// Number of rows in the M0 spike table.
 pub const ROW_COUNT: usize = 5_000_000;
 
@@ -10,27 +12,44 @@ const SEED: u64 = 0x4E45_4E52_494E_0001;
 /// 2024-01-01T00:00:00Z as Unix seconds.
 const BASE_UNIX_SECS: i64 = 1_704_067_200;
 
+const PROVIDERS: [&str; 6] = [
+    "Microsoft-Windows-Security-Auditing",
+    "Service Control Manager",
+    "Microsoft-Windows-PowerShell",
+    "Microsoft-Windows-Eventlog",
+    "Microsoft-Windows-Kernel-General",
+    "Schannel",
+];
+const CHANNELS: [&str; 4] = [
+    "Security",
+    "System",
+    "Application",
+    "Microsoft-Windows-PowerShell/Operational",
+];
 const HOSTS: [&str; 8] = [
     "DC01", "DC02", "WS-0142", "WS-0377", "SRV-FILE", "SRV-SQL", "WS-0911", "SRV-WEB",
 ];
 const USERS: [&str; 6] = [
-    "SYSTEM",
-    "Administrator",
-    "svc-backup",
-    "jdoe",
-    "asmith",
-    "NETWORK SERVICE",
+    "NT AUTHORITY\\SYSTEM",
+    "CORP\\Administrator",
+    "CORP\\svc-backup",
+    "CORP\\jdoe",
+    "CORP\\asmith",
+    "NT AUTHORITY\\NETWORK SERVICE",
 ];
 const EVENT_IDS: [u32; 8] = [4624, 4625, 4634, 4672, 4688, 7036, 1102, 4104];
-const LEVELS: [&str; 5] = ["Information", "Warning", "Error", "Critical", "Verbose"];
+/// EVTX levels 1 to 5, plus 0 for a missing level.
+const LEVELS: [u8; 6] = [4, 4, 4, 3, 2, 5];
 
 /// One generated row; all text is borrowed or small.
 pub struct Row {
     pub time: String,
-    pub host: &'static str,
-    pub user: &'static str,
+    pub severity: Severity,
     pub event_id: u32,
-    pub level: &'static str,
+    pub provider: &'static str,
+    pub channel: &'static str,
+    pub computer: &'static str,
+    pub user: &'static str,
     pub message: String,
 }
 
@@ -61,12 +80,13 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-/// Formats Unix seconds as `YYYY-MM-DD HH:MM:SS` (UTC).
-fn format_utc(secs: i64) -> String {
+/// Formats Unix seconds plus 100 ns ticks as `YYYY-MM-DD HH:MM:SS.fffffff` (UTC),
+/// the 27-character form of the UI plan (section 3.2).
+fn format_utc(secs: i64, ticks: u32) -> String {
     let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
     let rem = secs.rem_euclid(86_400);
     format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}.{ticks:07}",
         rem / 3600,
         rem % 3600 / 60,
         rem % 60
@@ -77,15 +97,19 @@ fn format_utc(secs: i64) -> String {
 pub fn row(ix: usize) -> Row {
     let h = mix(SEED ^ ix as u64);
     let event_id = *pick(&EVENT_IDS, h >> 8);
-    let host = *pick(&HOSTS, h >> 16);
+    let computer = *pick(&HOSTS, h >> 16);
     let user = *pick(&USERS, h >> 24);
+    // Row index keeps time strictly increasing; the hash only fills the sub-second part.
+    let ticks = (mix(h) % 10_000_000) as u32;
     Row {
-        time: format_utc(BASE_UNIX_SECS + ix as i64 * 3 + (h & 3) as i64),
-        host,
-        user,
+        time: format_utc(BASE_UNIX_SECS + ix as i64 * 3, ticks),
+        severity: Severity::from_evtx_level(Some(*pick(&LEVELS, h >> 32))),
         event_id,
-        level: pick(&LEVELS, h >> 32),
-        message: format!("Event {event_id} on {host} by {user}, record {ix}"),
+        provider: pick(&PROVIDERS, h >> 40),
+        channel: pick(&CHANNELS, h >> 48),
+        computer,
+        user,
+        message: format!("Event {event_id} on {computer} by {user}, record {ix}"),
     }
 }
 
@@ -118,9 +142,14 @@ mod tests {
 
     #[test]
     fn epoch_formats_correctly() {
-        assert_eq!(format_utc(0), "1970-01-01 00:00:00");
-        assert_eq!(format_utc(BASE_UNIX_SECS), "2024-01-01 00:00:00");
+        assert_eq!(format_utc(0, 0), "1970-01-01 00:00:00.0000000");
+        assert_eq!(format_utc(BASE_UNIX_SECS, 5), "2024-01-01 00:00:00.0000005");
         // Leap day.
-        assert_eq!(format_utc(1_709_164_800), "2024-02-29 00:00:00");
+        assert_eq!(format_utc(1_709_164_800, 0), "2024-02-29 00:00:00.0000000");
+    }
+
+    #[test]
+    fn time_has_the_width_the_plan_assumes() {
+        assert_eq!(row(7).time.len(), 27);
     }
 }
