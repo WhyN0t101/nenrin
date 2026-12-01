@@ -385,7 +385,7 @@ impl Shell {
             Button::new("issues-open")
                 .ghost()
                 .small()
-                .label(format!("{} issues", group_thousands(issues as usize)))
+                .label(issue_label(issues))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.issues_open = !this.issues_open;
                     cx.notify();
@@ -405,6 +405,12 @@ pub fn group_thousands(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// `1 issue`, `17 issues`.
+fn issue_label(count: u64) -> String {
+    let noun = if count == 1 { "issue" } else { "issues" };
+    format!("{} {noun}", group_thousands(count as usize))
 }
 
 /// Bytes as `812 MB` or `1.4 GB` (decimal units, as the plan's status bar example).
@@ -469,7 +475,7 @@ impl Render for Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_bytes, group_thousands};
+    use super::{format_bytes, group_thousands, issue_label};
 
     #[test]
     fn thousands_are_grouped() {
@@ -477,6 +483,12 @@ mod tests {
         assert_eq!(group_thousands(999), "999");
         assert_eq!(group_thousands(1000), "1,000");
         assert_eq!(group_thousands(4_218_771), "4,218,771");
+    }
+
+    #[test]
+    fn one_issue_is_singular() {
+        assert_eq!(issue_label(1), "1 issue");
+        assert_eq!(issue_label(1200), "1,200 issues");
     }
 
     #[test]
