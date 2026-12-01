@@ -34,18 +34,12 @@ Update this table in the same commit as any module change.
 
 ## Running the app window
 
-The owner works on Hyprland (0.56, Lua config) on workspace 2 of the real screen `eDP-1`. A window only receives frames while its workspace is the active one on its monitor, so test windows run on a **headless output**, `HEADLESS-2`, with **workspace 3** active on it. Windows there never appear on the owner's screen and take no focus.
+Agents never open a window. The owner works on Hyprland on their own screen, and a window on a workspace nobody is looking at gets no frames, so no run can be trusted unattended. Instead:
 
-- Check it exists and workspace 3 is active: `hyprctl monitors | grep -iA12 HEADLESS`. If it is missing, do not run any window; list the check as "pending window run" in your report.
-- Launch (the old `[workspace 3 silent]` rule syntax is rejected on this version), and write output to a file because the launcher detaches:
-
-```bash
-hyprctl eval 'hl.dispatch(hl.dsp.exec_cmd("sh -c \"timeout 60 '$CARGO_TARGET_DIR'/release/nenrin --bench > /tmp/nenrin-run.txt 2>&1\"", { workspace = "3 silent" }))'
-```
-
-- Screenshot: `grim -o HEADLESS-2 file.png`, then look at it with the Read tool.
-- Always wrap a run in `timeout`. Afterwards `hyprctl clients | grep -i nenrin` must be empty: never leave a window open.
-- Never run `hyprctl` commands that move focus, create or remove outputs, or change workspaces; they disturb the owner's session. Only the orchestrator manages the headless output.
+- Write the code and run every non-window check (fmt, clippy, unit and draw tests, `cargo check`).
+- List each window check as **pending window run** in your report with its exact command and what to look for (screenshots, numbers).
+- The orchestrator batches the pending runs and executes them only after the owner confirms they are on **workspace 3**, launching on that workspace and taking screenshots of it. Nothing runs without that confirmation.
+- A headless output is not used. Do not create, remove or change outputs, workspaces or focus with `hyprctl`.
 
 ## Hard rules
 
