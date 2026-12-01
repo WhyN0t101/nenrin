@@ -12,6 +12,7 @@
 )]
 
 pub mod evtx_source;
+pub mod filter;
 pub mod hash;
 pub mod model;
 pub mod store;

@@ -1,0 +1,180 @@
+//! Filter semantics and the oracle test against a naive scan.
+
+mod common;
+
+use common::synth::{self, Rng};
+use nenrin_core::filter::{Filter, SortDir};
+use nenrin_core::model::Event;
+use nenrin_core::store::{Store, StoreBuilder};
+use nenrin_core::time::TsStatus;
+
+fn build(events: &[Event]) -> Store {
+    let mut b = StoreBuilder::new();
+    for e in events {
+        b.push(e).expect("push");
+    }
+    b.build()
+}
+
+/// The predicate the store must reproduce, written the obvious way.
+fn naive_matches(e: &Event, f: &Filter) -> bool {
+    let in_set = |set: &[String], v: &Option<String>| {
+        set.is_empty() || v.as_ref().is_some_and(|v| set.contains(v))
+    };
+    f.time_range
+        .is_none_or(|(a, b)| e.ts.status == TsStatus::Ok && (a..=b).contains(&e.ts.ts_utc_ns))
+        && (f.event_codes.is_empty() || e.event_code.is_some_and(|c| f.event_codes.contains(&c)))
+        && in_set(&f.channels, &e.channel)
+        && in_set(&f.providers, &e.provider)
+        && in_set(&f.hosts, &e.host)
+        && (f.levels.is_empty() || e.level.is_some_and(|l| f.levels.contains(&l)))
+        && f.text
+            .as_deref()
+            .is_none_or(|t| t.is_empty() || e.message.to_lowercase().contains(&t.to_lowercase()))
+}
+
+/// Ascending display order: known timestamps by (ts, row), then the rest by row.
+fn naive_ids(events: &[Event], f: &Filter) -> Vec<u32> {
+    let mut keys: Vec<(bool, i64, u32)> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| naive_matches(e, f))
+        .map(|(i, e)| (e.ts.status != TsStatus::Ok, e.ts.ts_utc_ns, i as u32))
+        .collect();
+    keys.sort();
+    keys.into_iter().map(|k| k.2).collect()
+}
+
+fn random_filter(rng: &mut Rng) -> Filter {
+    let subset = |rng: &mut Rng, items: &[&str]| -> Vec<String> {
+        (0..rng.below(4))
+            .map(|_| {
+                // Sometimes a value that was never ingested.
+                if rng.below(6) == 0 {
+                    "never-seen".to_string()
+                } else {
+                    rng.pick(items).to_string()
+                }
+            })
+            .collect()
+    };
+    Filter {
+        time_range: (rng.below(3) != 0).then(|| {
+            let a = rng.below(220) as i64 * 1_000 - 10_000;
+            let b = a + rng.below(120) as i64 * 1_000 - 5_000; // sometimes inverted
+            (a, b)
+        }),
+        event_codes: (0..rng.below(3))
+            .map(|_| *rng.pick(&[4624, 4625, 4688, 1, 7036, 0, 99]))
+            .collect(),
+        channels: subset(rng, &synth::CHANNELS),
+        providers: subset(rng, &synth::PROVIDERS),
+        hosts: subset(rng, &synth::HOSTS),
+        levels: (0..rng.below(3))
+            .map(|_| *rng.pick(&[0_u8, 1, 2, 3, 4, 5, 255, 9]))
+            .collect(),
+        text: match rng.below(4) {
+            0 => None,
+            1 => Some(String::new()),
+            _ => Some(
+                rng.pick(&["LOGON", "failed", "ü", "ça", "STRASSE", "zzz", "x c", "É"])
+                    .to_string(),
+            ),
+        },
+    }
+}
+
+#[test]
+fn store_matches_the_naive_scan_for_randomised_filters() {
+    let events = synth::events(0xC0FFEE, 4000);
+    let store = build(&events);
+    let mut rng = Rng(0xDEC0DE);
+    let (mut empty, mut nonempty) = (0, 0);
+    for round in 0..2000 {
+        let f = random_filter(&mut rng);
+        let expected = naive_ids(&events, &f);
+        let got = store.filter(&f);
+        assert_eq!(got.ids(SortDir::Asc), expected, "round {round}: {f:?}");
+        let mut rev = expected.clone();
+        rev.reverse();
+        assert_eq!(got.ids(SortDir::Desc), rev, "round {round} desc");
+        assert_eq!(got.count(), expected.len());
+        if expected.is_empty() {
+            empty += 1
+        } else {
+            nonempty += 1
+        }
+    }
+    // The generator must exercise both outcomes or the oracle proves little.
+    assert!(
+        empty > 50 && nonempty > 500,
+        "empty={empty} nonempty={nonempty}"
+    );
+}
+
+#[test]
+fn unknown_timestamps_come_last_and_are_excluded_by_a_range() {
+    let events = synth::events(7, 500);
+    let store = build(&events);
+    let all = store.filter(&Filter::default());
+    assert_eq!(all.count(), events.len());
+    let ids = all.ids(SortDir::Asc);
+    let first_unknown = ids
+        .iter()
+        .position(|&r| events[r as usize].ts.status != TsStatus::Ok)
+        .expect("generator yields unknown timestamps");
+    assert!(
+        ids[first_unknown..]
+            .iter()
+            .all(|&r| events[r as usize].ts.status != TsStatus::Ok)
+    );
+    let ranged = store.filter(&Filter {
+        time_range: Some((i64::MIN, i64::MAX)),
+        ..Filter::default()
+    });
+    assert_eq!(ranged.count(), first_unknown);
+}
+
+#[test]
+fn page_accessor_clamps_and_respects_direction() {
+    let events = synth::events(11, 50);
+    let store = build(&events);
+    let r = store.filter(&Filter::default());
+    let asc = r.ids(SortDir::Asc);
+    assert_eq!(r.rows(SortDir::Asc, 5..8), asc[5..8]);
+    let desc = r.ids(SortDir::Desc);
+    assert_eq!(r.rows(SortDir::Desc, 0..3), desc[..3]);
+    assert_eq!(r.rows(SortDir::Asc, 48..1000), asc[48..]);
+    assert!(r.rows(SortDir::Desc, 60..70).is_empty());
+    assert!(
+        r.rows(SortDir::Asc, std::ops::Range { start: 9, end: 3 })
+            .is_empty()
+    );
+}
+
+#[test]
+fn text_search_is_case_insensitive_for_unicode() {
+    let mut e = synth::events(1, 1).remove(0);
+    e.message = "Failed logon ÇA va".into();
+    let store = build(&[e]);
+    let hit = |t: &str| {
+        store
+            .filter(&Filter {
+                text: Some(t.into()),
+                ..Filter::default()
+            })
+            .count()
+    };
+    assert_eq!((hit("FAILED"), hit("ça VA"), hit("missing")), (1, 1, 0));
+}
+
+#[test]
+fn unseen_string_value_matches_nothing() {
+    let events = synth::events(3, 100);
+    let store = build(&events);
+    let f = Filter {
+        hosts: vec!["no-such-host".into()],
+        ..Filter::default()
+    };
+    assert_eq!(store.filter(&f).count(), 0);
+}
