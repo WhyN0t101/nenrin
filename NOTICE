@@ -7,3 +7,7 @@ tests/fixtures/evtx/MANIFEST.toml and are under 100 KB each):
 - mdecrevoisier/EVTX-to-MITRE-Attack (CC0-1.0), https://github.com/mdecrevoisier/EVTX-to-MITRE-Attack
   Not used or committed yet.
 Per-file origin of the omerbenamram samples is not documented upstream.
+
+Fonts bundled in the app (crates/app/assets/fonts/, licence texts beside them):
+- JetBrains Mono v2.304, SIL Open Font License 1.1, Copyright 2020 The JetBrains Mono Project Authors.
+- Inter v4.1, SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors.

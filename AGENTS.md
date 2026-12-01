@@ -8,8 +8,8 @@ disagree. Decisions are in `docs/06-decisions.md` (ADR-001 to ADR-031).
 
 | Path | Job |
 |------|-----|
-| `crates/core` | `nenrin-core`: modules `time`, `hash`, `model`, `evtx_source`, `store` (columns, interners, time order), `filter`. **Never depends on GPUI.** |
-| `crates/app` | `nenrin-app` (binary `nenrin`): GPUI front end; `rows.rs` synthetic row generator, `bench.rs` `--bench` mode (spike) |
+| `crates/core` | `nenrin-core`: modules `time`, `hash`, `model`, `evtx_source`, `store` (columns, interners, time order), `filter`, `load` (several files into one store, cancel and progress). **Never depends on GPUI.** |
+| `crates/app` | `nenrin-app` (binary `nenrin`): GPUI front end: `shell.rs` (title bar, empty state, status bar), `theme.rs` (both palettes), `table.rs`, `severity.rs`, `assets.rs`, `rows.rs` (synthetic rows), `bench.rs` (`--bench`); `assets/` holds fonts, logos, severity shapes |
 | `benchmarks/` | measured results, one file per gate (`m0-table.md`) |
 | `tests/fixtures/evtx/` | small committed EVTX files and `MANIFEST.toml` |
 | `tests/samples/` | fetched samples, gitignored; `tests/samples.lock` pins them |
