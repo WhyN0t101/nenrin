@@ -23,8 +23,8 @@ Report: `docs/audits/audit-1-m0.md`. Verdict: do not merge as is (two blockers).
 | Byte-flip fuzz too weak (one small file) | low | open: stronger loop on `security.evtx` |
 | `bytes_read` misnamed | low | fixed (`source_bytes`, M0 round 2) |
 | `gpui-kit` `assets` feature pulls HTTP and TLS crates (`hyper`, `rustls`, `ring`, `tokio`) | medium | open: test whether the feature can be dropped |
-| `--bench` prints nothing on Windows release builds | low | scheduled: M2a Part B, item 2 |
-| `--bench` hangs without a visible workspace, no watchdog | low | scheduled: M2a Part B, item 2 |
+| `--bench` prints nothing on Windows release builds | low | fixed (M2a: `--out FILE`) |
+| `--bench` hangs without a visible workspace, no watchdog | low | fixed (M2a: 60 s watchdog, exit code 3) |
 | `render_td` regenerates the row per cell | low | open: no measurement, logged |
 | CI actions pinned by tag, not SHA | info | open: pin before any release build |
 | `push` on `integrate/**` plus `pull_request` double-runs | info | accepted |
@@ -48,20 +48,44 @@ Report: `docs/audits/audit-3-m1.md`. Verdict: merge as is.
 
 | Finding | Severity | Status |
 |---|---|---|
-| F1 descending order puts unknown timestamps first | medium | scheduled: M2a Part A, item 1 (owner chose unknown last in both directions) |
-| F2 `partial_tail` subtraction in `chunks_empty` untested | medium | scheduled: M2a Part A, item 2 |
-| F3 Unicode text search misses (Greek final sigma, `ß`) | low | scheduled: M2a Part A, item 3 |
-| F4 `TooManyRows` and `ArenaFull` untested | low | scheduled: M2a Part A, item 4 |
-| F5 unchecked `start + len` in row accessors | low | scheduled: M2a Part A, item 4 |
-| F6 "sorts last" keys on `status != Ok` | low | scheduled: M2a Part A, item 5 |
+| F1 descending order puts unknown timestamps first | medium | fixed (M2a `9140b78`; owner chose unknown last in both directions) |
+| F2 `partial_tail` subtraction in `chunks_empty` untested | medium | fixed (M2a `400dc59`) |
+| F3 Unicode text search misses (Greek final sigma, `ß`) | low | fixed (M2a `41b5560`); message-side revert survives, see audit 4 finding 2 |
+| F4 `TooManyRows` and `ArenaFull` untested | low | fixed (M2a `1b458de`) |
+| F5 unchecked `start + len` in row accessors | low | fixed, untestable on 64-bit (M2a `1b458de`) |
+| F6 "sorts last" keys on `status != Ok` | low | fixed (M2a `2ae0126`) |
 | F7 `event_code == u32::MAX` stored absent plus a flag | low | accepted: unreachable for EVTX, flagged |
 | F8 whitespace-only text filter narrows results | low | scheduled: M2b (UI trims, slice U3) |
-| F9 `with_capacity` aborts on absurd sizes | low | scheduled: M2a Part A, item 4 |
+| F9 `with_capacity` aborts on absurd sizes | low | fixed (M2a `1b458de`) |
 | F10 three wrong citation lines in the design plan | low | open: design agent, with the next design edit |
 | F11 dark control border below 3:1 on `raised`, hover, selected surfaces | low | open: design agent |
 | F12 benchmark wording on RSS and sort key size | low | fixed (`4539f7f`) |
 | F13 `docs/02-architecture.md` section 4 limits differ from the code | low | fixed (`4539f7f`, "v0.1 as built" note) |
 | F14 commit hygiene (74-character subject, missing dependency justification, `MERGE` type) | nit | accepted: rules restated in the M2a brief |
+
+## Audit 4: M2a (`94d8728`, comprehensive tier)
+
+Report: `docs/audits/audit-4-m2a.md`. Verdict: merge as is. Agent reports: `docs/reports/m2a-core.md`, `docs/reports/m2a-app.md`. App behaviour was not run by the auditor; the orchestrator ran the release app on the headless output and checked two screenshots.
+
+| Finding | Severity | Status |
+|---|---|---|
+| 1 Message column header not drawn (blank in the screenshots) | medium | scheduled: M2b, first task, before U2 shows real data. Audit's best explanation: header column range (`state.rs:2285-2330`) ends one column early; unverified |
+| 2 Message-side per-char lowercase revert survives (sigma test never ends a word in Σ) | low | scheduled: next core round (`ΟΔΟΣ` against `οδοσ`) |
+| 3 Cancel checks in the loader are each removable alone | low | scheduled: next core round |
+| 4 Progress `issues` count unguarded | low | scheduled: next core round |
+| 5 Loader: empty list, 65,536 sources and duplicate paths untested (duplicates load twice) | low | scheduled: next core round; decide and document duplicates |
+| 6 `Instant` doc contradicts `has_instant` for `AssumedTz` | low | open: reword, no v0.1 producer |
+| 7 Loader progress counts the partial tail early; not linear | low | accepted |
+| 8 `⏎` glyph is not muted | low | open: needs a text run, U2 |
+| 9 Selection index moves to another event when the sort flips | low | scheduled: M2b (U2) |
+| 10 `is_truncated` counts chars, wide glyphs differ | low | scheduled: M2b (U2) |
+| 11 `source_index` reverses all rows; U2 must page through core `FilterResult` (unknown last) | info | scheduled: M2b brief |
+| 12 Sample tests pass silently when samples are missing locally | info | accepted: CI fails them |
+| 13 `cargo test -p nenrin-app --lib` has no lib target | info | accepted: use `--bin nenrin` |
+| 14 `--out PATH` writes any path; `expect` on window creation | info | accepted |
+| 15 Ledger lagged | info | fixed (this commit) |
+| 16 Dark control line below 3:1 on raised, hover, selected (same as audit 3 F11) | low | open: design agent |
+| Release binary is 234 MB (plan target under 60 MB; `debug = 1` in the release profile) | medium | open: measure and decide before any release build |
 
 ## Standing items (not tied to one audit)
 
