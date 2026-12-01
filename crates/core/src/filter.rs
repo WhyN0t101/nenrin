@@ -22,7 +22,9 @@ pub struct Filter {
     pub providers: Vec<String>,
     pub hosts: Vec<String>,
     pub levels: Vec<u8>,
-    /// Case-insensitive substring of the message; empty means no constraint.
+    /// Case-insensitive substring of the message; empty means no constraint. Case-insensitive
+    /// means simple Unicode lowercase per `char`, not full case folding: `ß` does not match
+    /// `ss` and `İ` lowercases to `i` plus a combining dot.
     pub text: Option<String>,
 }
 
@@ -72,6 +74,12 @@ fn compile(values: &[String], interner: &Interner) -> Option<Vec<u32>> {
     (!values.is_empty()).then(|| values.iter().filter_map(|v| interner.get(v)).collect())
 }
 
+/// Lowercases each `char` on its own. Unlike `str::to_lowercase` this has no context rule
+/// (Greek final sigma), so a query is lowercased the same way as the text it is matched in.
+fn simple_lowercase(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
 struct TextMatcher {
     finder: memmem::Finder<'static>,
     buf: Vec<u8>,
@@ -80,7 +88,7 @@ struct TextMatcher {
 impl TextMatcher {
     fn new(needle: &str) -> Self {
         Self {
-            finder: memmem::Finder::new(needle.to_lowercase().as_bytes()).into_owned(),
+            finder: memmem::Finder::new(simple_lowercase(needle).as_bytes()).into_owned(),
             buf: Vec::new(),
         }
     }
@@ -91,8 +99,11 @@ impl TextMatcher {
             self.buf
                 .extend(message.bytes().map(|b| b.to_ascii_lowercase()));
         } else {
-            self.buf
-                .extend_from_slice(message.to_lowercase().as_bytes());
+            let mut utf8 = [0_u8; 4];
+            for c in message.chars().flat_map(char::to_lowercase) {
+                self.buf
+                    .extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+            }
         }
         self.finder.find(&self.buf).is_some()
     }

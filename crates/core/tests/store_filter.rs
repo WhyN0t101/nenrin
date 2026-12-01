@@ -16,6 +16,11 @@ fn build(events: &[Event]) -> Store {
     b.build()
 }
 
+/// Simple Unicode lowercase: each `char` on its own, so no context rule (Greek final sigma).
+fn lower(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
 /// The predicate the store must reproduce, written the obvious way.
 fn naive_matches(e: &Event, f: &Filter) -> bool {
     let in_set = |set: &[String], v: &Option<String>| {
@@ -30,7 +35,7 @@ fn naive_matches(e: &Event, f: &Filter) -> bool {
         && (f.levels.is_empty() || e.level.is_some_and(|l| f.levels.contains(&l)))
         && f.text
             .as_deref()
-            .is_none_or(|t| t.is_empty() || e.message.to_lowercase().contains(&t.to_lowercase()))
+            .is_none_or(|t| t.is_empty() || lower(&e.message).contains(&lower(t)))
 }
 
 /// Ascending display order: known timestamps by (ts, row), then the rest by row.
@@ -211,4 +216,21 @@ fn unseen_string_value_matches_nothing() {
         ..Filter::default()
     };
     assert_eq!(store.filter(&f).count(), 0);
+}
+
+#[test]
+fn text_search_has_no_final_sigma_context_rule() {
+    let mut e = synth::events(1, 1).remove(0);
+    e.message = "ΑΣΤΡΟ".into();
+    let store = build(&[e]);
+    let hit = |t: &str| {
+        store
+            .filter(&Filter {
+                text: Some(t.into()),
+                ..Filter::default()
+            })
+            .count()
+    };
+    // A whole-string `to_lowercase` maps the query "ΑΣ" to "ας" but the message's Σ to "σ".
+    assert_eq!((hit("ΑΣ"), hit("Ασ"), hit("ΑΣΤ"), hit("ας")), (1, 1, 1, 0));
 }
