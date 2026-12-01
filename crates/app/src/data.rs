@@ -127,8 +127,8 @@ pub fn test_dataset(rows: &[(i64, nenrin_core::time::TsStatus)]) -> Dataset {
             provider: Some("P".into()),
             channel: Some("Security".into()),
             host: Some("H".into()),
-            user: None,
-            domain: None,
+            user: Some("jdoe".into()),
+            domain: Some("CORP".into()),
             level: Some(4),
             severity: Severity::Info,
             message: format!("msg {id}"),
@@ -157,6 +157,51 @@ pub fn test_dataset(rows: &[(i64, nenrin_core::time::TsStatus)]) -> Dataset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_cells_show_the_store_fields_the_examiner_expects() {
+        use nenrin_core::time::TsStatus;
+        // Spec: plan 3.2 (27-char UTC time, `DOMAIN\user`, `unknown time`) and ADR-027
+        // (out-of-range values are flagged, never shown as a date).
+        let data = test_dataset(&[
+            (1_704_067_200_123_456_700, TsStatus::Ok),
+            (1_704_067_200_123_456_700, TsStatus::OutOfRange),
+            (0, TsStatus::Unknown),
+        ]);
+        let ok = data.row(0).expect("row 0");
+        assert_eq!(ok.time, "2024-01-01 00:00:00.1234567");
+        assert_eq!(ok.user, "CORP\\jdoe");
+        assert_eq!(ok.event_id, Some(4624));
+        assert_eq!(ok.computer, "H");
+        assert_eq!(ok.channel, "Security");
+        assert_eq!(data.row(1).expect("row 1").time, "unknown time");
+        assert_eq!(data.row(2).expect("row 2").time, "unknown time");
+    }
+
+    #[test]
+    fn issue_total_sums_the_exact_counts_of_every_report() {
+        use nenrin_core::model::{IssueCode, SourceReport, SourceStatus};
+        let report = |counts: &[(IssueCode, u64)]| SourceReport {
+            source_id: [0; 16],
+            source_bytes: 0,
+            records_ok: 0,
+            records_skipped: 0,
+            chunks_ok: 0,
+            chunks_skipped: 0,
+            chunks_empty: 0,
+            issues: Vec::new(),
+            issue_counts: counts.iter().copied().collect(),
+            status: SourceStatus::Partial,
+        };
+        let mut data = test_dataset(&[]);
+        data.loaded.reports = vec![
+            report(&[(IssueCode::ChunkInvalid, 2), (IssueCode::RecordInvalid, 3)]),
+            report(&[(IssueCode::FileDirty, 1)]),
+        ];
+        assert_eq!(data.issue_total(), 6);
+        data.loaded.reports.clear();
+        assert_eq!(data.issue_total(), 0);
+    }
 
     #[test]
     fn instants_print_with_seven_fraction_digits() {
