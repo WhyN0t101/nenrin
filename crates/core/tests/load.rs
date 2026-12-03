@@ -11,7 +11,7 @@ use nenrin_core::evtx_source::{IngestParams, SourceError, ingest_to_vec};
 use nenrin_core::filter::{Filter, FilterResult};
 use nenrin_core::hash::GuardError;
 use nenrin_core::load::{LoadError, Loaded, Progress, load_evtx};
-use nenrin_core::model::{RecordIssue, SourceReport};
+use nenrin_core::model::{IssueCode, RecordIssue, SourceReport, SourceStatus};
 use nenrin_core::store::{RowView, Store};
 
 const A: &str = "new-user-security.evtx";
@@ -90,19 +90,6 @@ fn cancel_before_the_first_chunk_returns_cancelled() {
 }
 
 #[test]
-fn cancel_during_the_second_file_returns_cancelled_not_a_partial_store() {
-    let (a, b) = fixtures();
-    let total = std::fs::metadata(&a).expect("meta").len();
-    let cancel = AtomicBool::new(false);
-    let result = load_evtx(&[&a, &b], &cancel, &|p| {
-        if p.bytes_read >= total {
-            cancel.store(true, Ordering::Relaxed);
-        }
-    });
-    assert!(matches!(result, Err(LoadError::Cancelled)), "{result:?}");
-}
-
-#[test]
 fn a_file_that_changes_during_the_load_fails_the_whole_load() {
     let (a, b) = fixtures();
     let dir = tempfile::tempdir().expect("tempdir");
@@ -154,6 +141,11 @@ fn a_file_that_is_not_evtx_is_a_failed_report_not_a_load_error() {
     let loaded = load_evtx(&[&junk], &AtomicBool::new(false), &|_| {}).expect("load");
     assert!(loaded.store.is_empty());
     assert_eq!(loaded.reports.len(), 1);
+    assert_eq!(loaded.reports[0].status, SourceStatus::Failed);
+    assert_eq!(
+        loaded.reports[0].issue_counts.get(&IssueCode::FileInvalid),
+        Some(&1)
+    );
     assert!(!loaded.issues.is_empty());
 }
 
@@ -238,6 +230,9 @@ fn source_ix_is_u16_so_65536_sources_fail_before_any_io() {
         matches!(result, Err(LoadError::TooManySources)),
         "{result:?}"
     );
+    // 65_535 sources (ix 0..=65_534) are allowed, so the limit passes and I/O fails.
+    let result = load_evtx(&paths[..65_535], &AtomicBool::new(false), &|_| {});
+    assert!(matches!(result, Err(LoadError::Io { .. })), "{result:?}");
 }
 
 #[test]

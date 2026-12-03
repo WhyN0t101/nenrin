@@ -188,6 +188,8 @@ fn page_accessor_clamps_and_respects_direction() {
         r.rows(SortDir::Desc, known - 2..known + 2),
         desc[known - 2..known + 2]
     );
+    // 50 rows: a page from 48 past the end holds the last 2.
+    assert_eq!(r.rows(SortDir::Asc, 48..1000).len(), 2);
     assert_eq!(r.rows(SortDir::Asc, 48..1000), asc[48..]);
     assert!(r.rows(SortDir::Desc, 60..70).is_empty());
     assert!(
