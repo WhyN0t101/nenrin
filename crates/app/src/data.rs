@@ -7,6 +7,7 @@ use nenrin_core::{
     filter::{Filter, FilterResult, SortDir},
     load::Loaded,
     store::RowView,
+    time::NS_PER_TICK,
 };
 
 use crate::rows::{Row, format_utc};
@@ -15,8 +16,6 @@ use crate::rows::{Row, format_utc};
 pub const UNKNOWN_TIME: &str = "unknown time";
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
-/// FILETIME ticks are 100 ns, so seven fractional digits.
-const NANOS_PER_TICK: i64 = 100;
 
 pub struct Dataset {
     pub loaded: Loaded,
@@ -73,7 +72,7 @@ impl Dataset {
 /// `YYYY-MM-DD HH:MM:SS.fffffff` UTC for an instant in nanoseconds.
 pub fn format_instant(ns: i64) -> String {
     let secs = ns.div_euclid(NANOS_PER_SEC);
-    let ticks = ns.rem_euclid(NANOS_PER_SEC) / NANOS_PER_TICK;
+    let ticks = ns.rem_euclid(NANOS_PER_SEC) / NS_PER_TICK;
     format_utc(secs, ticks as u32)
 }
 
