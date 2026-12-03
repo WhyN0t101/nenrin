@@ -28,3 +28,5 @@ lto = "thin"
 codegen-units = 1
 panic = "unwind"
 debug = 1
+split-debuginfo = "packed"
+strip = "debuginfo"
