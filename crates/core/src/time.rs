@@ -115,13 +115,14 @@ mod tests {
 
     #[test]
     fn unix_epoch_is_zero_ns() {
-        let i = filetime_to_instant(FILETIME_UNIX_EPOCH_TICKS);
+        let i = filetime_to_instant(116_444_736_000_000_000);
+        // 1970-01-01 is 11_644_473_600 s after 1601-01-01 (FILETIME epoch).
         assert_eq!(i, Instant::ok(0, TsPrecision::Ns100));
     }
 
     #[test]
     fn one_tick_is_100_ns() {
-        let i = filetime_to_instant(FILETIME_UNIX_EPOCH_TICKS + 1);
+        let i = filetime_to_instant(116_444_736_000_000_001);
         assert_eq!(i.ts_utc_ns, 100);
     }
 
@@ -140,10 +141,12 @@ mod tests {
     #[test]
     fn upper_bound_is_exact() {
         // Largest tick count whose ns value still fits in i64.
-        let max_ticks = FILETIME_UNIX_EPOCH_TICKS + (i64::MAX / NS_PER_TICK) as u64;
+        // i64::MAX ns = 9_223_372_036_854_775_807; floor to whole 100 ns ticks is
+        // 92_233_720_368_547_758 ticks after 1970, plus the 1601 offset 116_444_736_000_000_000.
+        let max_ticks = 208_678_456_368_547_758_u64;
         let ok = filetime_to_instant(max_ticks);
         assert_eq!(ok.status, TsStatus::Ok);
-        assert_eq!(ok.ts_utc_ns, (i64::MAX / NS_PER_TICK) * NS_PER_TICK);
+        assert_eq!(ok.ts_utc_ns, 9_223_372_036_854_775_800);
         assert_eq!(
             filetime_to_instant(max_ticks + 1).status,
             TsStatus::OutOfRange

@@ -172,10 +172,33 @@ mod tests {
 
     #[test]
     fn severity_mapping() {
-        assert_eq!(Severity::from_evtx_level(Some(1)), Severity::Critical);
-        assert_eq!(Severity::from_evtx_level(Some(4)), Severity::Info);
-        assert_eq!(Severity::from_evtx_level(Some(0)), Severity::Unknown);
-        assert_eq!(Severity::from_evtx_level(None), Severity::Unknown);
+        // EVTX Level: 1 critical, 2 error, 3 warning, 4 information, 5 verbose; else unknown.
+        let got: Vec<_> = [
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(5),
+            Some(255),
+            None,
+        ]
+        .into_iter()
+        .map(Severity::from_evtx_level)
+        .collect();
+        assert_eq!(
+            got,
+            [
+                Severity::Unknown,
+                Severity::Critical,
+                Severity::High,
+                Severity::Medium,
+                Severity::Info,
+                Severity::Low,
+                Severity::Unknown,
+                Severity::Unknown,
+            ]
+        );
     }
 
     #[test]
