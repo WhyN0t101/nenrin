@@ -113,17 +113,23 @@ fn tooltip_text(text: &str) -> String {
 
 /// The visible columns of one row, tab separated, time in the cell's format.
 pub fn row_tsv(row: &Row) -> String {
-    [
-        row.time.as_str(),
-        severity::label(row.severity),
-        &row.event_id.map(|id| id.to_string()).unwrap_or_default(),
-        row.provider.as_str(),
-        row.channel.as_str(),
-        row.computer.as_str(),
-        row.user.as_str(),
-        &single_line(&row.message),
-    ]
-    .join("\t")
+    (0..SPECS.len())
+        .map(|col_ix| cell_text(row, col_ix))
+        .collect::<Vec<_>>()
+        .join("\t")
+}
+
+fn cell_text(row: &Row, col_ix: usize) -> String {
+    match col_ix {
+        COL_TIME => row.time.clone(),
+        COL_LEVEL => severity::label(row.severity).to_string(),
+        COL_EVENT_ID => row.event_id.map(|id| id.to_string()).unwrap_or_default(),
+        3 => row.provider.clone(),
+        4 => row.channel.clone(),
+        5 => row.computer.clone(),
+        6 => row.user.clone(),
+        _ => single_line(&row.message),
+    }
 }
 
 struct Spec {
@@ -302,16 +308,7 @@ impl TimelineDelegate {
     }
 
     fn cell(&self, row: &Row, col_ix: usize) -> (SharedString, bool) {
-        let text = match col_ix {
-            COL_TIME => row.time.clone(),
-            COL_LEVEL => severity::label(row.severity).to_string(),
-            COL_EVENT_ID => row.event_id.map(|id| id.to_string()).unwrap_or_default(),
-            3 => row.provider.clone(),
-            4 => row.channel.clone(),
-            5 => row.computer.clone(),
-            6 => row.user.clone(),
-            _ => single_line(&row.message),
-        };
+        let text = cell_text(row, col_ix);
         let width = self.widths.get(col_ix).copied().unwrap_or(0.0);
         // The time column never gets a tooltip (plan section 3.3).
         let truncated = col_ix != COL_TIME && is_truncated(&text, width);
