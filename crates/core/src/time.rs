@@ -9,8 +9,6 @@ pub const UNKNOWN_NS: i64 = i64::MIN;
 pub const FILETIME_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 /// Nanoseconds per FILETIME tick.
 pub const NS_PER_TICK: i64 = 100;
-/// Microseconds between 1601-01-01 and 1970-01-01.
-pub const WINDOWS_EPOCH_OFFSET_MICROS: u64 = FILETIME_UNIX_EPOCH_TICKS / 10;
 
 /// Resolution of the source timestamp. Discriminants are the stored `u8` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -93,18 +91,6 @@ pub fn filetime_to_instant(ticks: u64) -> Instant {
     }
 }
 
-/// Converts microseconds since 1601-01-01 UTC (Chromium). Exact in integer arithmetic.
-pub fn windows_micros_to_instant(micros: u64) -> Instant {
-    if micros == 0 {
-        return Instant::UNKNOWN;
-    }
-    let ns = (i128::from(micros) - i128::from(WINDOWS_EPOCH_OFFSET_MICROS)) * 1_000;
-    match i64::try_from(ns) {
-        Ok(ns) if ns != UNKNOWN_NS => Instant::ok(ns, TsPrecision::Micros),
-        _ => Instant::out_of_range(TsPrecision::Micros),
-    }
-}
-
 /// Inverse of [`filetime_to_instant`] for instants with `Ok` status; `None` otherwise.
 pub fn instant_to_filetime(instant: &Instant) -> Option<u64> {
     if instant.status != TsStatus::Ok {
@@ -164,25 +150,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn chromium_1_34e16_micros_is_exact() {
-        // 13_400_000_000_000_000 µs since 1601 exceeds 2^53; f64 would lose it.
-        let i = windows_micros_to_instant(13_400_000_000_000_000);
-        let expected_unix_s = 13_400_000_000_i64 - 11_644_473_600;
-        assert_eq!(i.ts_utc_ns, expected_unix_s * 1_000_000_000);
-        assert_eq!(i.precision, TsPrecision::Micros);
-        assert_eq!(i.status, TsStatus::Ok);
-    }
-
-    #[test]
-    fn micros_and_ticks_agree() {
-        let micros = 13_400_000_000_123_456_u64;
-        assert_eq!(
-            windows_micros_to_instant(micros).ts_utc_ns,
-            filetime_to_instant(micros * 10).ts_utc_ns
-        );
-    }
-
     proptest! {
         #[test]
         fn filetime_never_panics(ticks in any::<u64>()) {
@@ -190,11 +157,6 @@ mod tests {
             if i.status != TsStatus::Ok {
                 prop_assert_eq!(i.ts_utc_ns, UNKNOWN_NS);
             }
-        }
-
-        #[test]
-        fn micros_never_panics(micros in any::<u64>()) {
-            let _ = windows_micros_to_instant(micros);
         }
 
         #[test]
