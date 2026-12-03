@@ -17,10 +17,6 @@ pub struct EventFlags(pub u16);
 impl EventFlags {
     pub const RECOVERED: Self = Self(1 << 0);
     pub const PARTIAL_PARSE: Self = Self(1 << 1);
-    pub const TZ_ASSUMED: Self = Self(1 << 2);
-    pub const DUPLICATE: Self = Self(1 << 3);
-    pub const LOW_CONFIDENCE: Self = Self(1 << 4);
-    pub const LOSSY_ENCODING: Self = Self(1 << 5);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
