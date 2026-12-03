@@ -91,6 +91,7 @@ flip which decision at that point.
 | 030 | Proprietary, all rights reserved | Accepted |
 | 031 | Public-sample test corpus, pinned and hash-verified | Accepted (supersedes ADR-024) |
 | 032 | The `user` field is the actor, except for logon events where it is the account logging on | Accepted |
+| 033 | Release binary ships without debug info; debug info is kept in a separate packed file | Accepted |
 
 ---
 
@@ -695,3 +696,15 @@ forbid use.
 **Consequences.** The `user` filter (slice U3) matches who acted. Examiners see the group member in the message. The mapping needs maintenance as sources and event ids grow.
 
 **Reopen if.** Examiners need both actor and target as separate filterable fields; then add a second column instead of overloading `user`.
+
+---
+
+## ADR-033 — Release debug information
+
+**Context.** `debug = 1` in the release profile is required for symbolised crash reports (docs/03), but it made the binary 238 MB, of which 192 MB was debug information (measured with `objcopy`, lean pass).
+
+**Decision (owner, 2026-12-03).** Keep `debug = 1` and add `split-debuginfo = "packed"` and `strip = "debuginfo"`. The shipped `nenrin` is 45.4 MB; the debug information is in `nenrin.dwp` (144.5 MB), archived beside each release for symbolisation (measured on `0d0cd73`).
+
+**Consequences.** The 60 MB binary budget is met. A release must publish or archive the `.dwp` with the binary, or crash reports cannot be symbolised. Windows produces a `.pdb` instead; check it in the release workflow.
+
+**Reopen if.** Symbolisation from the separate file fails in practice.

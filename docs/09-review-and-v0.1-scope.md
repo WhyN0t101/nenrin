@@ -123,17 +123,22 @@ requirement, recorded as an ADR amendment. Not because it is already designed.
 
 ---
 
-## 5. Milestones (re-baselined)
+## 5. Status and milestones (updated 2026-12-03)
 
-Estimates are unvalidated for a solo developer; re-estimate at the end of M0.
+This table is the single place for the project's state. Each round has a brief in `docs/briefs/`, agent reports in `docs/reports/`, an audit in `docs/audits/` and its findings in `docs/findings.md`.
 
-| Milestone | Outcome | Gate |
-|-----------|---------|------|
-| **M0 Spikes** | Workspace and CI green on Linux and Windows. GPUI window opens **natively on Wayland under Hyprland** (not XWayland) and on Windows 11 at 150% DPI. 5M-row `DataTable` measured. EVTX spike reports throughput, peak RSS, and confirms the provenance locator (F5). | 5M-row first paint < 2 s; scroll frame interval p95 within 1.5x the display refresh interval with no dropped frames (a literal 16 ms is unreachable on a 60 Hz display; M0 measured 17.0 ms on vsync); Windows CI green from a clean cache. A miss of more than 2× invokes the ADR-001 fallback order before product code. |
-| **M1 Core** | `nenrin-core`: model, time, SHA-256, EVTX ingest, store, filters, issues. Golden fixtures. Headless tests only; no UI. | Filter over 1M events < 60 ms; corrupt-chunk corpus: no panic, partial success; evidence hash and mtime unchanged. |
-| **M2 App = v0.1** | Timeline, filters, inspector, status bar, UTC/Local toggle, open-file dialog. | Filter → paint p50 < 50 ms at 5M; Wayland and Windows manual smoke pass. |
+| Round | Outcome | State |
+|-------|---------|-------|
+| M0 | Workspace, CI on Linux and Windows, GPUI 5M-row spike on native Wayland, EVTX core (time, SHA-256, model, parser, hostile files) | done (`9893536`) |
+| M1 | In-memory store, time order, scan filters with an oracle test; truncated-file fix; approved UI design plan | done (`8043655`) |
+| M2a | Shell, themes, bundled fonts, polished table on synthetic rows; core loader | done (`94d8728`) |
+| M2b | Real `.evtx` files in the window (slice U2), Message header fix, test conformance | done (`e12de1c`); measured on the owner's screen: 60 Hz with no dropped frames, first paint 0.35 s, 101 MiB for `security.evtx` |
+| Lean pass and test audit | Dead code and duplication cut; 10 weak or trivial tests removed, 13 rewritten to spec values; release binary 238 MB to 45 MB (ADR-033) | done (`0d0cd73`) |
+| **P1 performance** | Text search, EVTX parse speed, sort-flip selection, 5M memory, startup; measured before and after | **next** (`docs/briefs/p1-performance-brief.md`) |
+| M2c | Filter bar (U3), user attribution (ADR-032), inspector with Raw XML (U4, U5), non-EVTX file keeps the previous state, Local time zone, level 0 wording | planned |
+| v0.1 | Light theme pass (U6), platform checklists including a Windows run (U7), release workflow (tag, Linux and Windows builds, checksums, separate debug files), parser isolation decision for evidence use | planned |
 
-Everything after v0.1 is picked from §4 one item at a time.
+Gates that stay in force: filter p50 under 50 ms at 5M; frame interval within 1.5x the refresh interval with no dropped frames; peak RSS under 1.5 GiB at 5M; no panic on hostile input; evidence unchanged after every load.
 
 ---
 

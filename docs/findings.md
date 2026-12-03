@@ -85,7 +85,7 @@ Report: `docs/audits/audit-4-m2a.md`. Verdict: merge as is. Agent reports: `docs
 | 14 `--out PATH` writes any path; `expect` on window creation | info | accepted |
 | 15 Ledger lagged | info | fixed (this commit) |
 | 16 Dark control line below 3:1 on raised, hover, selected (same as audit 3 F11) | low | open: design agent |
-| Release binary is 234 MB (plan target under 60 MB; `debug = 1` in the release profile) | medium | open: measure and decide before any release build |
+| Release binary is 234 MB (plan target under 60 MB; `debug = 1` in the release profile) | medium | fixed (ADR-033): 45.4 MB shipped, debug info in `nenrin.dwp` |
 
 ## Audit 5: M2b (`3ac7896`, comprehensive tier)
 
@@ -108,10 +108,24 @@ Report: `docs/audits/audit-5-m2b.md`. Verdict: merge after small fixes (done). A
 | 13 Opening during a load briefly builds two stores | info | open: measure RSS after a reload |
 | 14 Level 0 shows `Unknown` | info | open: owner decision on the word |
 
+## Lean pass and test audit (`0d0cd73`)
+
+Reports: `docs/reports/lean-pass.md`, `docs/reports/test-audit.md`. No separate audit; the orchestrator ran fmt, clippy, 124 tests, a window check on the owner's screen and CI on both platforms.
+
+| Finding | Status |
+|---|---|
+| Unused Chromium time conversion, unused `EventFlags` bits, a duplicate constant, duplicated row-to-text code | fixed (removed) |
+| 5 trivial, 2 duplicate and weak tests | fixed: 10 deleted, 13 rewritten to spec literals with a break proof each |
+| Panic-guard test cannot be proven without a non-test hook | open |
+| `gpui-kit` `assets` feature pulls `tokio`, `hyper`, `rustls`, `ring` (target-gated) | accepted: the app uses the toolkit icons it provides; revisit if icons are bundled |
+| Release binary size | fixed (ADR-033) |
+
 ## Standing items (not tied to one audit)
 
-- Parse speed is 34 MiB/s against a 50 MiB/s target; `rayon` waits for a measured need.
-- Text search is the slow filter path (about 82 ms at 1M, 444 ms at 5M); optimise later.
+- Parse speed is 34 MiB/s against a 50 MiB/s target; scheduled: P1.
+- Text search is the slow filter path (about 82 ms at 1M, 444 ms at 5M); scheduled: P1.
+- Level 0 (all Security events) shows `Unknown`; owner decision pending (recommendation: "Information", as Event Viewer shows).
+- A shared build folder across worktrees once served a stale test binary (2026-12-01); always rebuild after merges before trusting a failure.
 - The first run after each GPUI build is slow (p95 47 ms, cause unknown).
 - Windows is covered only by CI; no manual Windows run yet.
 - Windows runner details in `docs/05-ci-windows.md` are unverified.
