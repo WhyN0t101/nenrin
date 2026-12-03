@@ -2,7 +2,7 @@
 
 Nenrin is a forensic timeline viewer in Rust. v0.1 reads EVTX only. Read
 `docs/09-review-and-v0.1-scope.md` first: it overrides the other numbered docs where they
-disagree. Decisions are in `docs/06-decisions.md` (ADR-001 to ADR-031).
+disagree. Decisions are in `docs/06-decisions.md` (ADR-001 to ADR-033).
 
 ## Stack and layout
 
@@ -10,7 +10,9 @@ disagree. Decisions are in `docs/06-decisions.md` (ADR-001 to ADR-031).
 |------|-----|
 | `crates/core` | `nenrin-core`: modules `time`, `hash`, `model`, `evtx_source`, `store` (columns, interners, time order), `filter`, `load` (several files into one store, cancel and progress). **Never depends on GPUI.** |
 | `crates/app` | `nenrin-app` (binary `nenrin`): GPUI front end: `shell.rs` (title bar, empty state, status bar), `theme.rs` (both palettes), `table.rs`, `severity.rs`, `assets.rs`, `rows.rs` (synthetic rows), `data.rs` (store rows to table text), `loader.rs` (background load through the core loader), `bench.rs` (`--bench`); `assets/` holds fonts, logos, severity shapes |
-| `benchmarks/` | measured results, one file per gate (`m0-table.md`) |
+| `benchmarks/` | measured results and screenshots, one file per round |
+| `docs/reports/` | one report per agent per round (`<round>-<agent>.md`) |
+| `docs/design/` | approved UI design (`v0.1-ui.md`) |
 | `tests/fixtures/evtx/` | small committed EVTX files and `MANIFEST.toml` |
 | `tests/samples/` | fetched samples, gitignored; `tests/samples.lock` pins them |
 | `scripts/` | `fetch-samples.sh` |
@@ -29,8 +31,9 @@ Update this table in the same commit as any module change.
 - Lint: `cargo clippy --workspace --all-targets -- -D warnings`
 - Fetch samples: `scripts/fetch-samples.sh`
 - The toolchain is pinned to 1.100.1 by `rust-toolchain.toml`.
-- Build output goes to `$CARGO_TARGET_DIR` (`~/.cache/nenrin-target`); run
-  `export CARGO_TARGET_DIR="$HOME/.cache/nenrin-target"` in any new shell. Never create a `target/` inside the repo.
+- Build output goes to one shared folder for everyone, agents included: run
+  `export CARGO_TARGET_DIR="$HOME/.cache/nenrin-target"` in every shell. Never create a `target/` inside the repo or a second build folder; parallel agents wait on Cargo's build lock instead of filling the disk.
+- Release builds are for measurements only and are announced in the report (they take about 5 minutes at full CPU).
 
 ## Running the app window
 
@@ -82,7 +85,7 @@ Agents never open a window. The owner works on Hyprland on their own screen, and
 - Ask before anything destructive or outward-facing.
 - Run targeted checks locally; CI is the full gate. Do not leave servers or windows running.
 - Never claim a result you did not see. Say plainly what you skipped and what you could not verify.
-- Reports go to the notes path in your brief; reply with three lines plus the path.
+- Reports go to `docs/reports/` (path in your brief) and are committed; reply with three lines plus the path.
 
 ## Definition of done
 

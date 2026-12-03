@@ -4,7 +4,7 @@
 > It ingests forensic artefacts and makes millions of events feel like a single, instantly
 > filterable timeline. **v0.1 reads EVTX only**; browser history and Plaso CSV are deferred.
 
-**Status:** architecture and delivery plan, reviewed. M0 in progress: a GPUI table spike and the EVTX core exist; no usable app yet.
+**Status:** historical vision document. The current state is in `09-review-and-v0.1-scope.md` section 5.
 **Scope:** read [`09-review-and-v0.1-scope.md`](09-review-and-v0.1-scope.md) first. It
 overrides documents 01–08 where they disagree (EVTX-only v0.1, two crates, SHA-256,
 EVTX time semantics, platforms). Sections below describing Chromium, Plaso, `.nrn`,

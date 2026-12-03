@@ -218,7 +218,9 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 panic = "unwind"      # required: parser catch_unwind (ADR-016)
-debug = 1             # line tables for the release PDB
+debug = 1             # line tables, kept in a separate file (ADR-033)
+split-debuginfo = "packed"
+strip = "debuginfo"
 incremental = false
 
 [profile.dev]
@@ -357,8 +359,7 @@ used. Run the app natively under Hyprland and confirm it is not using XWayland
 
 ### Disk footprint
 
-`target/` is what grows (GPUI's dependency tree builds to roughly 10-20 GB with full
-debug info; estimate, measure at M0). Keep it out of the project folder:
+`target/` is what grows: a debug plus release build of the workspace with GPUI takes about 8 to 11 GB (measured 2026-12-01 to 12-03). Use one shared folder only. Keep it out of the project folder:
 
 ```
 echo 'export CARGO_TARGET_DIR="$HOME/.cache/nenrin-target"' >> ~/.bashrc
