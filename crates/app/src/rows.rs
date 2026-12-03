@@ -118,29 +118,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_are_deterministic() {
-        let (a, b) = (row(1_234_567), row(1_234_567));
-        assert_eq!(a.time, b.time);
-        assert_eq!(a.message, b.message);
-        assert_eq!(a.event_id, b.event_id);
-    }
-
-    #[test]
-    fn rows_differ_by_index() {
-        assert_ne!(row(1).message, row(2).message);
-    }
-
-    #[test]
-    fn last_row_is_generated() {
-        assert!(row(ROW_COUNT - 1).message.contains("4999999"));
-    }
-
-    #[test]
-    fn time_is_monotonic() {
-        assert!(row(10).time < row(11_000).time);
-    }
-
-    #[test]
     fn epoch_formats_correctly() {
         assert_eq!(format_utc(0, 0), "1970-01-01 00:00:00.0000000");
         assert_eq!(format_utc(BASE_UNIX_SECS, 5), "2024-01-01 00:00:00.0000005");

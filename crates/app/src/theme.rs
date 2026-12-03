@@ -270,10 +270,11 @@ mod tests {
     fn theme_json_names_both_themes_and_the_bundled_fonts() {
         let json = theme_set_json();
         for needle in [
-            DARK.name,
-            LIGHT.name,
-            SANS_FAMILY,
-            MONO_FAMILY,
+            // Plan 6.2 theme names and the bundled font families.
+            "\"name\": \"Nenrin Dark\"",
+            "\"name\": \"Nenrin Light\"",
+            "\"font.family\": \"Inter\"",
+            "\"mono_font.family\": \"JetBrains Mono\"",
             "#1c1814",
             "#fbf6ec",
         ] {

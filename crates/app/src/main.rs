@@ -182,7 +182,9 @@ mod tests {
 
     #[test]
     fn no_arguments_opens_the_empty_state() {
-        assert_eq!(parse(&[]), Ok(Cli::default()));
+        let cli = parse(&[]).expect("valid");
+        assert!(!cli.bench && !cli.synthetic);
+        assert_eq!((cli.out, cli.files), (None, Vec::<PathBuf>::new()));
     }
 
     #[test]
