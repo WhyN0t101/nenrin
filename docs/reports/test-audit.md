@@ -182,3 +182,33 @@ Break ids refer to this run; "cited" rows give the report that holds the proof.
 - Ignored benchmarks not run (no release build per constraints).
 - Sample-based tests skip silently outside CI when samples are missing (audit 4 f12, accepted); this run had samples.
 - The lean-pass session is editing tests in parallel; rows reflect HEAD 44f7f1f only.
+
+## Applied (after merging `integrate/lean`)
+
+Test code only. Each changed test was broken once in a scratch copy (HEAD plus this diff); the break was reverted. fmt, clippy `-D warnings` and `cargo test --workspace` pass.
+
+| Test | Action | Break | Result |
+|------|--------|-------|--------|
+| `assets::unknown_path_is_not_an_app_file` | deleted (TRIVIAL) | n/a | n/a |
+| `rows::rows_are_deterministic`, `rows_differ_by_index`, `last_row_is_generated`, `time_is_monotonic` | deleted (TRIVIAL/WEAK, synthetic bench data) | n/a | n/a |
+| `store::empty_store_builds` | deleted (TRIVIAL) | n/a | n/a |
+| `table::the_first_column_is_time_and_the_widths_follow_the_plan` | deleted (TRIVIAL) | n/a | n/a |
+| `table::truncation_counts_characters_not_bytes` | merged into `wide_characters_count_two_cells_and_combining_marks_none` (Greek α case) | `display_cells` returns byte length | fails |
+| `load::cancel_during_the_second_file_returns_cancelled_not_a_partial_store` | deleted (DUPLICATE of `cancel_during_file_one...`) | n/a | n/a |
+| `model::severity_mapping` | full EVTX level table 0..5, 255, None as literals | level 2 mapped to Medium | fails |
+| `time::unix_epoch_is_zero_ns`, `one_tick_is_100_ns`, `upper_bound_is_exact` | inputs and expectations are FILETIME literals (`116_444_736_000_000_000`, `208_678_456_368_547_758`, `9_223_372_036_854_775_800`) | epoch constant +10 ticks | all three fail |
+| `store::pre_sized_builder_gives_the_same_store` | also compares arena and message offsets/lengths | `with_capacity` pre-fills one arena byte | fails |
+| `load::a_file_that_is_not_evtx_is_a_failed_report_not_a_load_error` | asserts status `Failed` and `FileInvalid` 1 | Failed status to Complete | fails |
+| `load::source_ix_is_u16_so_65536_sources_fail_before_any_io` | adds 65,535 paths pass the limit (audit 5 f11a) | limit `>= 65_535` | fails |
+| `store_filter::page_accessor_clamps_and_respects_direction` | asserts clamped page length 2 | clamp end to `len - 1` | fails |
+| `bench::percentile_uses_nearest_rank` | p95 of 10 values is the 10th | `ceil` to `floor` | fails |
+| `table::truncation_is_exact_arithmetic_on_the_monospace_advance` | exact-fit case 10 chars at 94 px | `>` to `>=` | fails |
+| `main::no_arguments_opens_the_empty_state` | literal fields instead of `Cli::default()` | `synthetic` set by default | fails |
+| `theme::theme_json_names_both_themes_and_the_bundled_fonts` | literal JSON needles from plan 6.2 | sans family `Arial` | fails |
+
+Survivors: none among the changed tests.
+
+Not applied (needs non-test code or a decision):
+- `truncations_and_byte_flips_never_panic`: no known input panics the parser, so the `catch_unwind` guards stay unproven. Needs either a fuzz-found panicking sample (data) or a test hook in `evtx_source.rs` to force a panic (code change).
+- `load::cancel_before_the_first_chunk_returns_cancelled`: kept; it survives each single cancel-check break because the other check catches it. It guards the pair.
+- `golden_new_user_security` user/domain (ADR-032, M2c) and `bad_chunk_magic` `records_ok == 301`: need an independent record walk or the M2c fix.

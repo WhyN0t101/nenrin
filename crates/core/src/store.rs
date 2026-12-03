@@ -498,16 +498,13 @@ mod tests {
         );
         assert_eq!(a.order(), b.order());
         assert_eq!(
+            (&a.arena, &a.msg_offset, &a.msg_len),
+            (&b.arena, &b.msg_offset, &b.msg_len)
+        );
+        assert_eq!(
             a.row(2).expect("row").message(),
             b.row(2).expect("row").message()
         );
-    }
-
-    #[test]
-    fn empty_store_builds() {
-        let s = StoreBuilder::new().build();
-        assert!(s.is_empty());
-        assert!(s.order().is_empty());
     }
 
     fn tiny(limits: StoreLimits) -> StoreBuilder {

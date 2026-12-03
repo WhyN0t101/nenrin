@@ -558,11 +558,8 @@ mod tests {
         // The boundary: width 100 holds (100 - 16) / 7.8 = 10.76, so 10 chars fit.
         assert!(!is_truncated(&"x".repeat(10), 100.0));
         assert!(is_truncated(&"x".repeat(11), 100.0));
-    }
-
-    #[test]
-    fn truncation_counts_characters_not_bytes() {
-        assert!(!is_truncated(&"\u{3b1}".repeat(10), 100.0));
+        // Exact fit: 10 * 7.8 = 78 px of text in 94 - 16 = 78 px is not cut.
+        assert!(!is_truncated(&"x".repeat(10), 94.0));
     }
 
     #[test]
@@ -597,17 +594,13 @@ mod tests {
     }
 
     #[test]
-    fn the_first_column_is_time_and_the_widths_follow_the_plan() {
-        assert_eq!(SPECS[COL_TIME].width, 228.0);
-        assert_eq!(SPECS.iter().map(|s| s.width).sum::<f32>(), 1620.0);
-    }
-
-    #[test]
     fn wide_characters_count_two_cells_and_combining_marks_none() {
         // Plan 3.3: truncation is arithmetic on display width. Ten CJK characters are 20
         // cells, 156 px of mono text, which does not fit a 100 px column (84 px of text).
         assert_eq!(display_cells("\u{65e5}\u{672c}"), 4);
         assert_eq!(display_cells("e\u{301}"), 1);
+        // Two-byte Greek letters are one cell each: 10 cells fit 100 px.
+        assert!(!is_truncated(&"\u{3b1}".repeat(10), 100.0));
         assert!(is_truncated(&"\u{65e5}".repeat(10), 100.0));
         assert!(!is_truncated(&"x".repeat(10), 100.0));
     }

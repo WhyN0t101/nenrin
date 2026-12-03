@@ -77,9 +77,4 @@ mod tests {
             assert!(!bytes.is_empty(), "{name}");
         }
     }
-
-    #[test]
-    fn unknown_path_is_not_an_app_file() {
-        assert!(FILES.iter().all(|(name, _)| *name != "nope.svg"));
-    }
 }

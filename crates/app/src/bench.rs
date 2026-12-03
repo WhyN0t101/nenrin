@@ -178,6 +178,9 @@ mod tests {
         assert_eq!(percentile(&data, 0.95), 95.0);
         assert_eq!(percentile(&data, 0.99), 99.0);
         assert_eq!(percentile(&[7.0], 0.99), 7.0);
+        // Nearest rank of p95 in 10 values is ceil(9.5) = 10.
+        let ten: Vec<f64> = (1..=10).map(f64::from).collect();
+        assert_eq!(percentile(&ten, 0.95), 10.0);
     }
 
     fn state() -> State {
