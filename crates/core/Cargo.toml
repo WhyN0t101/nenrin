@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 memchr = "2"
 rustc-hash = "2"
+rayon = "1.12"
 evtx = { version = "0.15.1", default-features = false, features = ["multithreading"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
