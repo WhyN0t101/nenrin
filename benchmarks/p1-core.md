@@ -43,3 +43,14 @@ Commit "UPDATE: search text in place and in parallel". Three runs (load 2.76, 2.
 | Peak RSS (pre-sized) | 336 to 338 MiB | 336 to 337 MiB | 1,498 to 1,500 MiB | 1,499 MiB |
 
 Hit counts are identical. Gate (under 50 ms at 5M): met.
+
+## Step 4: display position of one row
+
+Commit "ADD: Store::position_of for the sort flip". `store_scale` now also times `Store::position_of(&all, id, Desc)` for the middle row of the unfiltered result against the old app path (`ids(Desc)` then `position`). Three runs (load 2.08, 2.08, 2.08; 5-minute 3.6):
+
+| Metric | 1M rows | 5M rows |
+|---|---|---|
+| `position_of` | under 0.05 ms (prints 0.0) | under 0.05 ms (prints 0.0) |
+| Allocate and scan (old flip) | 0.9 to 2.1 ms | 6.2 to 7.3 ms, plus a 20 MB transient vector |
+
+Gate (under 16 ms at 5M): met. The other cells of these runs match step 2 (text 36.0 to 37.0 ms at 5M).
