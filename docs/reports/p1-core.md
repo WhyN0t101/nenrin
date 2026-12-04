@@ -4,6 +4,8 @@ Branch `claude/p1-core-96f803` from `c7818ec`. Not pushed. Files touched: `crate
 
 ## Results
 
+Loaded machine: load average 1.5 to 4.6 during the kept runs (7 to 20 during discarded ones). Cells give the range of three readings; the best reading is its lower bound.
+
 | Step | Gate | Before (5M unless noted) | After | Status |
 |---|---|---|---|---|
 | 1 Baseline | load under 2 | see below | committed | recorded at load 3.2 to 4.6 (see "Could not verify") |
