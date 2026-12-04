@@ -45,6 +45,8 @@ const LEVELS: [u8; 6] = [4, 4, 4, 3, 2, 5];
 pub struct Row {
     pub time: String,
     pub severity: Severity,
+    /// EVTX level 0: shown as Information, named LogAlways in the tooltip (as Event Viewer does).
+    pub log_always: bool,
     pub event_id: Option<u32>,
     pub provider: String,
     pub channel: String,
@@ -104,6 +106,7 @@ pub fn row(ix: usize) -> Row {
     Row {
         time: format_utc(BASE_UNIX_SECS + ix as i64 * 3, ticks),
         severity: Severity::from_evtx_level(Some(*pick(&LEVELS, h >> 32))),
+        log_always: false,
         event_id: Some(event_id),
         provider: pick(&PROVIDERS, h >> 40).to_string(),
         channel: pick(&CHANNELS, h >> 48).to_string(),
