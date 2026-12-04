@@ -348,17 +348,22 @@ impl StoreBuilder {
 
     pub fn build(mut self) -> Store {
         let s = &mut self.store;
-        // Unknown and out-of-range rows sort after every known one, ties by row id.
-        let mut keys: Vec<(bool, i64, u32)> = s
-            .ts_utc_ns
-            .iter()
-            .zip(&s.ts_status)
-            .enumerate()
-            .map(|(row, (&ts, &st))| (!st.has_instant(), ts, row as u32))
-            .collect();
-        keys.sort_unstable();
-        s.known = keys.partition_point(|k| !k.0);
-        s.order = keys.into_iter().map(|k| k.2).collect();
+        // Sorts row ids in place, reading the keys from the columns: a separate key vector
+        // would add 16 bytes per row to the load peak. Unknown and out-of-range rows sort
+        // after every known one, ties by row id.
+        let key = |row: &u32| {
+            let i = *row as usize;
+            let known = s.ts_status.get(i).is_some_and(|st| st.has_instant());
+            (
+                !known,
+                s.ts_utc_ns.get(i).copied().unwrap_or(i64::MIN),
+                *row,
+            )
+        };
+        let mut order: Vec<u32> = (0..s.ts_utc_ns.len() as u32).collect();
+        order.sort_unstable_by_key(key);
+        s.known = order.partition_point(|r| !key(r).0);
+        s.order = order;
         self.store
     }
 }
