@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use nenrin_core::{
     filter::{Filter, FilterResult, SortDir},
     load::Loaded,
+    model::Severity,
     store::RowView,
     time::NS_PER_TICK,
 };
@@ -21,6 +22,15 @@ pub struct Dataset {
     pub loaded: Loaded,
     pub paths: Vec<PathBuf>,
     result: FilterResult,
+}
+
+impl std::fmt::Debug for Dataset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dataset")
+            .field("rows", &self.total())
+            .field("paths", &self.paths)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Dataset {
@@ -92,9 +102,15 @@ fn row_text(view: &RowView<'_>) -> Row {
     } else {
         UNKNOWN_TIME.to_string()
     };
+    let log_always = view.level() == Some(0);
     Row {
         time,
-        severity: view.severity(),
+        severity: if log_always {
+            Severity::Info
+        } else {
+            view.severity()
+        },
+        log_always,
         event_id: view.event_code(),
         provider: view.provider().unwrap_or_default().to_string(),
         channel: view.channel().unwrap_or_default().to_string(),
@@ -107,8 +123,14 @@ fn row_text(view: &RowView<'_>) -> Row {
 /// A dataset of one event per `(ts_utc_ns, status)`, row id = position in `rows`.
 #[cfg(test)]
 pub fn test_dataset(rows: &[(i64, nenrin_core::time::TsStatus)]) -> Dataset {
+    test_dataset_at_level(rows, 4)
+}
+
+/// [`test_dataset`] with every event at EVTX level `level`.
+#[cfg(test)]
+pub fn test_dataset_at_level(rows: &[(i64, nenrin_core::time::TsStatus)], level: u8) -> Dataset {
     use nenrin_core::{
-        model::{Event, Locator, Provenance, Severity},
+        model::{Event, Locator, Provenance},
         store::StoreBuilder,
         time::{Instant, TsPrecision},
     };
@@ -128,8 +150,8 @@ pub fn test_dataset(rows: &[(i64, nenrin_core::time::TsStatus)]) -> Dataset {
             host: Some("H".into()),
             user: Some("jdoe".into()),
             domain: Some("CORP".into()),
-            level: Some(4),
-            severity: Severity::Info,
+            level: Some(level),
+            severity: Severity::from_evtx_level(Some(level)),
             message: format!("msg {id}"),
             provenance: Provenance {
                 source_id: [0; 16],
