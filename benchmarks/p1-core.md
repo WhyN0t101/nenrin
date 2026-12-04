@@ -30,3 +30,16 @@ Differences from the starting table, both real and both measured on this commit:
 
 - Text search is 2.7 times slower than the M1 figure (82 ms at 1M). Messages became longer when M2 rendered the event data (215 bytes per message on average in this sample); the scan cost follows the bytes.
 - Parse is 63 to 65 MiB/s, not 34. The M1 figure was taken under load; the 50 MiB/s target is already met on one thread.
+
+## Step 2: text search
+
+Commit "UPDATE: search text in place and in parallel". Three runs (load 2.76, 2.86, 2.86):
+
+| Metric | Baseline 1M | After 1M | Baseline 5M | After 5M |
+|---|---|---|---|---|
+| Text `administrator` | 218 to 243 ms | 7.5 to 8.6 ms | 1,079 to 1,181 ms | **36.3 to 37.7 ms** |
+| One facet | 2.1 to 2.4 ms | 2.4 to 2.8 ms | 10.2 to 11.9 ms | 12.6 to 13.4 ms |
+| Facets plus time range | 0.2 to 0.3 ms | 0.3 ms | 1.1 to 1.4 ms | 1.3 to 1.5 ms |
+| Peak RSS (pre-sized) | 336 to 338 MiB | 336 to 337 MiB | 1,498 to 1,500 MiB | 1,499 MiB |
+
+Hit counts are identical. Gate (under 50 ms at 5M): met.
