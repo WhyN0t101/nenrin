@@ -105,7 +105,7 @@ Report: `docs/audits/audit-5-m2b.md`. Verdict: merge after small fixes (done). A
 | 10 Real-data table shows the group as `user` (known-wrong attribution, ADR-032) | low | scheduled: M2c |
 | 11 Test gaps: 65,535 sources, `issue_label(2)`, `issue_total` | low | `issue_label` and `issue_total` fixed (`e589baf`); the 65,535-source test is scheduled: next core round |
 | 12 Ledger lagged; benchmark note cites numbers with no artifact | info | fixed (this commit; numbers marked) |
-| 13 Opening during a load briefly builds two stores | info | open: measure RSS after a reload |
+| 13 Opening during a load briefly builds two stores | info | accepted (owner, 2026-12-04): RSS after reopen plateaus about 560 MiB at 1M rows from glibc retention, not a leak (305 MiB with `glibc.malloc.mmap_threshold`); no `unsafe` `mallopt`; see `docs/reports/p1-app.md` |
 | 14 Level 0 shows `Unknown` | info | open: owner decision on the word |
 
 ## Lean pass and test audit (`0d0cd73`)
