@@ -256,6 +256,12 @@ mod tests {
                 Finished::Failed(LoadError::Cancelled)
             ));
             println!("after cancelled open: {:.0} MiB", rss_mib());
+            let mut current = current;
+            for round in 3..=6 {
+                let next = open(paths());
+                drop(std::mem::replace(&mut current, next));
+                println!("after open {round}: {:.0} MiB", rss_mib());
+            }
             drop(current);
             println!(
                 "after close: {:.0} MiB, load avg {}",
