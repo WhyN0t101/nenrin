@@ -115,11 +115,9 @@ impl Shell {
             cx.notify();
             return false;
         };
-        let paths = handle.paths.clone();
         self.loading = None;
         match outcome {
-            Finished::Loaded(loaded) => {
-                let data = Arc::new(Dataset::new(*loaded, paths));
+            Finished::Loaded(data) => {
                 self.body =
                     Body::Table(cx.new(|cx| Timeline::new(Source::Data(data.clone()), window, cx)));
                 self.dataset = Some(data);

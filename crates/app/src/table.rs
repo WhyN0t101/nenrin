@@ -40,6 +40,7 @@ const CELL_PADDING_X: f32 = 8.0;
 const CHAR_ADVANCE: f32 = 7.8;
 const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 const TOOLTIP_MAX_CHARS: usize = 2000;
+const LOG_ALWAYS_TIP: &str = "Information (EVTX level 0, LogAlways)";
 /// Frames to keep re-rendering the table after a layout change so its header range settles.
 const FRAMES_AFTER_LAYOUT_CHANGE: usize = 4;
 const KEY_CONTEXT: &str = "DataTable";
@@ -307,12 +308,16 @@ impl TimelineDelegate {
         self.reselect = moved;
     }
 
-    fn cell(&self, row: &Row, col_ix: usize) -> (SharedString, bool) {
+    /// Cell text and its tooltip, if any.
+    fn cell(&self, row: &Row, col_ix: usize) -> (SharedString, Option<String>) {
         let text = cell_text(row, col_ix);
+        if col_ix == COL_LEVEL && row.log_always {
+            return (text.into(), Some(LOG_ALWAYS_TIP.to_string()));
+        }
         let width = self.widths.get(col_ix).copied().unwrap_or(0.0);
         // The time column never gets a tooltip (plan section 3.3).
-        let truncated = col_ix != COL_TIME && is_truncated(&text, width);
-        (text.into(), truncated)
+        let tip = (col_ix != COL_TIME && is_truncated(&text, width)).then(|| tooltip_text(&text));
+        (text.into(), tip)
     }
 }
 
@@ -391,7 +396,7 @@ impl TableDelegate for TimelineDelegate {
         let Some(row) = self.row(row_ix) else {
             return div().into_any_element();
         };
-        let (text, truncated) = self.cell(&row, col_ix);
+        let (text, tip) = self.cell(&row, col_ix);
         let content = if col_ix == COL_LEVEL {
             severity::marker(row.severity, cx).into_any_element()
         } else {
@@ -414,8 +419,7 @@ impl TableDelegate for TimelineDelegate {
                     .whitespace_nowrap()
                     .child(content),
             );
-        if truncated {
-            let tip = tooltip_text(&text);
+        if let Some(tip) = tip {
             cell = cell
                 .tooltip_show_delay(TOOLTIP_DELAY)
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
@@ -640,6 +644,20 @@ mod tests {
         assert_eq!(delegate.reselect, Some(2));
         delegate.set_dir(SortDir::Asc);
         assert_eq!(delegate.selected, Some(0));
+    }
+
+    #[test]
+    fn level_zero_reads_information_with_log_always_in_the_tooltip() {
+        // Owner decision 2026-12-04: as Windows Event Viewer shows level 0.
+        let source = Source::Data(Arc::new(crate::data::test_dataset_at_level(
+            &[(100, TsStatus::Ok)],
+            0,
+        )));
+        let delegate = TimelineDelegate::new(source);
+        let row = delegate.source.row(0).expect("row 0");
+        let (text, tip) = delegate.cell(&row, COL_LEVEL);
+        assert_eq!(text.as_ref(), "Information");
+        assert!(tip.expect("level 0 has a tooltip").contains("LogAlways"));
     }
 
     #[test]
