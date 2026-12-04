@@ -1,14 +1,16 @@
 //! Scan-based filters over a [`Store`]. AND across fields, OR within a field; an empty field
 //! is no constraint.
 //!
-//! Case-insensitive text search lowercases each candidate message into a reused buffer and
-//! searches it with `memchr::memmem`. That costs CPU per surviving row but no extra memory; a
-//! lowercased arena copy would double the 600 MB arena at 5M rows. Revisit only if the 60 ms
-//! gate is missed.
+//! Case-insensitive text search runs on all cores and needs no index. An ASCII message is
+//! searched in place for an ASCII needle, anchored on the needle's rarest byte; any other
+//! message is lowercased into a per-thread buffer and searched with `memchr::memmem`. Both
+//! indexes measured in P1 break the 1.5 GiB gate at 5M rows: a lowercased arena copy adds
+//! about 1.1 GB and a token index about 530 MB of postings.
 
 use std::ops::Range;
 
 use memchr::memmem;
+use rayon::prelude::*;
 
 use crate::store::{ABSENT, Interner, Store};
 
@@ -79,32 +81,103 @@ fn simple_lowercase(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
+#[derive(Clone)]
 struct TextMatcher {
     finder: memmem::Finder<'static>,
+    /// Lowercased needle and the index of its rarest byte, when the needle is ASCII.
+    ascii: Option<(Vec<u8>, usize)>,
     buf: Vec<u8>,
+}
+
+/// Index of the byte of `needle` least likely in event text, so that it anchors few
+/// candidate positions. Letters are ranked by English frequency, rarest last; spaces are
+/// the most common byte and other symbols sit mid-table.
+fn rarest_byte(needle: &[u8]) -> usize {
+    const BY_FREQUENCY: &[u8] = b"etaoinshrdlcumwfgypbvkjxqz";
+    let rank = |b: u8| match b {
+        b' ' => 0,
+        b'a'..=b'z' => BY_FREQUENCY
+            .iter()
+            .position(|&f| f == b)
+            .map_or(0, |p| p + 1),
+        _ => 13,
+    };
+    (0..needle.len())
+        .max_by_key(|&i| needle.get(i).map_or(0, |&b| rank(b)))
+        .unwrap_or(0)
 }
 
 impl TextMatcher {
     fn new(needle: &str) -> Self {
+        let lower = simple_lowercase(needle);
+        let ascii = lower.is_ascii().then(|| {
+            let bytes = lower.as_bytes().to_vec();
+            let anchor = rarest_byte(&bytes);
+            (bytes, anchor)
+        });
         Self {
-            finder: memmem::Finder::new(simple_lowercase(needle).as_bytes()).into_owned(),
+            finder: memmem::Finder::new(lower.as_bytes()).into_owned(),
+            ascii,
             buf: Vec::new(),
         }
     }
 
     fn matches(&mut self, message: &str) -> bool {
-        self.buf.clear();
         if message.is_ascii() {
-            self.buf
-                .extend(message.bytes().map(|b| b.to_ascii_lowercase()));
-        } else {
-            let mut utf8 = [0_u8; 4];
-            for c in message.chars().flat_map(char::to_lowercase) {
-                self.buf
-                    .extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+            // The lowercase of ASCII text is ASCII, so a non-ASCII needle cannot occur in it.
+            return self.ascii.as_ref().is_some_and(|(needle, anchor)| {
+                ascii_contains(message.as_bytes(), needle, *anchor)
+            });
+        }
+        self.buf.clear();
+        lowercase_into(&mut self.buf, message);
+        self.finder.find(&self.buf).is_some()
+    }
+}
+
+/// Appends [`simple_lowercase`] of `s` to `buf`. ASCII runs are lowercased in bulk; only the
+/// other characters are decoded one by one.
+fn lowercase_into(buf: &mut Vec<u8>, s: &str) {
+    let mut utf8 = [0_u8; 4];
+    let mut rest = s;
+    while !rest.is_empty() {
+        let run = rest
+            .bytes()
+            .position(|b| !b.is_ascii())
+            .unwrap_or(rest.len());
+        // An ASCII byte is always a char boundary, so both halves exist.
+        let (ascii, tail) = (rest.get(..run).unwrap_or(""), rest.get(run..).unwrap_or(""));
+        let start = buf.len();
+        buf.extend_from_slice(ascii.as_bytes());
+        if let Some(added) = buf.get_mut(start..) {
+            added.make_ascii_lowercase();
+        }
+        let mut chars = tail.chars();
+        if let Some(c) = chars.next() {
+            for l in c.to_lowercase() {
+                buf.extend_from_slice(l.encode_utf8(&mut utf8).as_bytes());
             }
         }
-        self.finder.find(&self.buf).is_some()
+        rest = chars.as_str();
+    }
+}
+
+/// Whether ASCII `hay` contains lowercase ASCII `needle`, ignoring ASCII case, without
+/// copying `hay`: find each case of the anchor byte, then compare the window around it.
+fn ascii_contains(hay: &[u8], needle: &[u8], anchor: usize) -> bool {
+    let Some(&a) = needle.get(anchor) else {
+        return true; // empty needle
+    };
+    let window = |p: usize| {
+        p.checked_sub(anchor)
+            .and_then(|start| hay.get(start..start.checked_add(needle.len())?))
+            .is_some_and(|w| w.eq_ignore_ascii_case(needle))
+    };
+    let upper = a.to_ascii_uppercase();
+    if upper == a {
+        memchr::memchr_iter(a, hay).any(window)
+    } else {
+        memchr::memchr2_iter(a, upper, hay).any(window)
     }
 }
 
@@ -133,7 +206,7 @@ impl Store {
         let codes = (!filter.event_codes.is_empty()).then_some(&filter.event_codes);
         let levels: Option<Vec<u16>> = (!filter.levels.is_empty())
             .then(|| filter.levels.iter().map(|&l| u16::from(l)).collect());
-        let mut text = filter
+        let text = filter
             .text
             .as_deref()
             .filter(|t| !t.is_empty())
@@ -143,24 +216,38 @@ impl Store {
             None => self.order.as_slice(),
             Some(range) => self.rows_in_range(range),
         };
-        let ids: Vec<u32> = candidates
-            .iter()
-            .copied()
-            .filter(|&row| {
-                let i = row as usize;
-                let at = |col: &[u32]| col.get(i).copied().unwrap_or(ABSENT);
-                codes.is_none_or(|c| {
-                    let code = at(&self.event_code);
-                    code != ABSENT && c.contains(&code)
-                }) && accepts(&channels, at(&self.channel))
-                    && accepts(&providers, at(&self.provider))
-                    && accepts(&hosts, at(&self.host))
-                    && levels
-                        .as_ref()
-                        .is_none_or(|l| self.level.get(i).is_some_and(|lv| l.contains(lv)))
-                    && text.as_mut().is_none_or(|t| t.matches(self.message(i)))
-            })
-            .collect();
+        let facets = |row: u32| {
+            let i = row as usize;
+            let at = |col: &[u32]| col.get(i).copied().unwrap_or(ABSENT);
+            codes.is_none_or(|c| {
+                let code = at(&self.event_code);
+                code != ABSENT && c.contains(&code)
+            }) && accepts(&channels, at(&self.channel))
+                && accepts(&providers, at(&self.provider))
+                && accepts(&hosts, at(&self.host))
+                && levels
+                    .as_ref()
+                    .is_none_or(|l| self.level.get(i).is_some_and(|lv| l.contains(lv)))
+        };
+        // Only text search pays for threads; the facet scan alone is faster on one (P1
+        // measures). Collecting the chunks in index order keeps candidate order.
+        let ids: Vec<u32> = match text {
+            None => candidates.iter().copied().filter(|&r| facets(r)).collect(),
+            Some(text) => candidates
+                .par_chunks(4096)
+                .map_init(
+                    || text.clone(),
+                    |text, chunk| {
+                        chunk
+                            .iter()
+                            .copied()
+                            .filter(|&r| facets(r) && text.matches(self.message(r as usize)))
+                            .collect::<Vec<u32>>()
+                    },
+                )
+                .collect::<Vec<_>>()
+                .concat(),
+        };
         // Known rows precede the rest in `order`, and filtering keeps that order.
         let known = ids.partition_point(|&row| {
             self.ts_status
@@ -168,6 +255,28 @@ impl Store {
                 .is_some_and(|st| st.has_instant())
         });
         FilterResult { ids, known }
+    }
+
+    /// Display position of row `id` within `result` for `dir`, or `None` when `result` does not
+    /// hold it. `result` must come from this store's [`Store::filter`]. Binary search on the
+    /// display keys, so it allocates nothing and costs O(log n).
+    pub fn position_of(&self, result: &FilterResult, id: u32, dir: SortDir) -> Option<usize> {
+        let has_instant = self.ts_status.get(id as usize)?.has_instant();
+        let (known, rest) = result.ids.split_at_checked(result.known)?;
+        if !has_instant {
+            // Rows without an instant follow the known ones in row order, in both directions.
+            let at = rest.partition_point(|&r| r < id);
+            return (rest.get(at) == Some(&id)).then_some(result.known + at);
+        }
+        let key = |r: u32| (self.ts_utc_ns.get(r as usize).copied(), r);
+        let at = known.partition_point(|&r| key(r) < key(id));
+        if known.get(at) != Some(&id) {
+            return None;
+        }
+        match dir {
+            SortDir::Asc => Some(at),
+            SortDir::Desc => result.known.checked_sub(at + 1),
+        }
     }
 
     /// Slice of the time order holding rows with `from <= ts <= to` and a timestamp that has an instant.

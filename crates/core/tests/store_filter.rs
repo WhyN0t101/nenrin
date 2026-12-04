@@ -133,6 +133,23 @@ fn store_matches_the_naive_scan_for_randomised_filters() {
     );
 }
 
+/// The scan is split across threads only above a few thousand rows; this store is large
+/// enough that every filter is scanned in many pieces, whose results must keep display order.
+#[test]
+fn parallel_scan_matches_the_naive_scan_on_a_large_store() {
+    let events = synth::events(0xBEEF, 60_000);
+    let store = build(&events);
+    let mut rng = Rng(0xFACADE);
+    for round in 0..40 {
+        let f = random_filter(&mut rng);
+        assert_eq!(
+            store.filter(&f).ids(SortDir::Asc),
+            naive_ids(&events, &f),
+            "round {round}: {f:?}"
+        );
+    }
+}
+
 #[test]
 fn unknown_timestamps_come_last_and_are_excluded_by_a_range() {
     let events = synth::events(7, 500);
@@ -278,4 +295,88 @@ fn final_sigma_in_the_message_matches_a_plain_sigma_query() {
         })
         .count();
     assert_eq!(hits, 1);
+}
+
+/// The ASCII search anchors on one needle byte and compares the window around it; a window
+/// cut by either end of the message, a first anchor hit that fails, and characters whose
+/// lowercase is ASCII (Kelvin sign, dotted capital I) must all agree with the naive scan.
+#[test]
+fn text_search_agrees_with_the_naive_scan_on_edge_cases() {
+    let messages = [
+        "Administrator",
+        "xADMINISTRATOR",
+        "admin adminISTRATOR",
+        "Domain\\Administrators logged on",
+        "a",
+        "",
+        "kilo",
+        "\u{212A}ILO",
+        "\u{130}stanbul",
+        "ÉCOLE Admin",
+        "straße mm",
+        "C:\\Windows\\cmd.exe",
+    ];
+    let queries = [
+        "administrator",
+        "ADMIN",
+        "r",
+        "ra",
+        "torx",
+        "xadm",
+        "k",
+        "\u{212A}",
+        "i",
+        "i\u{307}",
+        "é",
+        "mm",
+        " ",
+        "\\cmd.",
+        "ss",
+    ];
+    let events: Vec<Event> = messages
+        .iter()
+        .zip(synth::events(9, messages.len()))
+        .map(|(m, mut e)| {
+            e.message = (*m).into();
+            e
+        })
+        .collect();
+    let store = build(&events);
+    for q in queries {
+        let f = Filter {
+            text: Some(q.into()),
+            ..Filter::default()
+        };
+        let mut got = store.filter(&f).ids(SortDir::Asc);
+        got.sort_unstable();
+        let expected: Vec<u32> = (0..messages.len() as u32)
+            .filter(|&i| lower(messages[i as usize]).contains(&lower(q)))
+            .collect();
+        assert_eq!(got, expected, "query {q:?}");
+    }
+}
+
+/// The sort flip asks for one row's position; the answer must equal the index of that row in
+/// the full display list, for every row, filtered or not, in both directions.
+#[test]
+fn position_of_matches_the_index_in_the_display_list() {
+    let events = synth::events(0x5EED, 3000);
+    let store = build(&events);
+    let mut rng = Rng(0xA11);
+    let filters =
+        std::iter::once(Filter::default()).chain((0..30).map(|_| random_filter(&mut rng)));
+    for f in filters {
+        let result = store.filter(&f);
+        for dir in [SortDir::Asc, SortDir::Desc] {
+            let shown = result.ids(dir);
+            for id in 0..events.len() as u32 + 2 {
+                let naive = shown.iter().position(|&r| r == id);
+                assert_eq!(
+                    store.position_of(&result, id, dir),
+                    naive,
+                    "id {id} {dir:?} {f:?}"
+                );
+            }
+        }
+    }
 }
