@@ -660,6 +660,41 @@ mod tests {
         assert!(tip.expect("level 0 has a tooltip").contains("LogAlways"));
     }
 
+    fn million_rows() -> Source {
+        let rows: Vec<_> = (0..1_000_000).map(|i| (i * 100, TsStatus::Ok)).collect();
+        data_source(&rows)
+    }
+
+    #[test]
+    fn selection_follows_the_event_across_a_flip_at_one_million_rows() {
+        // Audit 4 finding 9 at P1 scale: 1,000,000 rows in time order, so the event at
+        // ascending position 123,456 sits at 999,999 - 123,456 = 876,543 descending.
+        let mut delegate = TimelineDelegate::new(million_rows());
+        delegate.select(123_456);
+        delegate.set_dir(SortDir::Desc);
+        assert_eq!(delegate.selected, Some(876_543));
+        assert_eq!(delegate.reselect, Some(876_543));
+        delegate.set_dir(SortDir::Asc);
+        assert_eq!(delegate.selected, Some(123_456));
+    }
+
+    /// `cargo test -p nenrin-app --release perf_flip -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement"]
+    fn perf_flip_at_one_million_rows() {
+        let mut delegate = TimelineDelegate::new(million_rows());
+        delegate.select(123_456);
+        for reading in 1..=3 {
+            let start = std::time::Instant::now();
+            delegate.set_dir(SortDir::Desc);
+            delegate.set_dir(SortDir::Asc);
+            println!(
+                "flip #{reading}: {:.2} us per flip",
+                start.elapsed().as_secs_f64() * 1e6 / 2.0
+            );
+        }
+    }
+
     #[test]
     fn synthetic_selection_follows_a_flip_too() {
         let mut delegate = TimelineDelegate::new(Source::Synthetic);
