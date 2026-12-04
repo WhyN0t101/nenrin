@@ -13,10 +13,13 @@ use std::{
 
 use nenrin_core::load::{LoadError, Loaded, Progress, load_evtx};
 
+use crate::data::Dataset;
+
 /// How a load ended.
 #[derive(Debug)]
 pub enum Finished {
-    Loaded(Box<Loaded>),
+    /// Built on the loader thread, so the UI thread only swaps it in.
+    Loaded(Arc<Dataset>),
     /// The loader returned an error; `LoadError::Cancelled` is the user's own cancel.
     Failed(LoadError),
     /// The loader thread ended without a result, which means it panicked.
@@ -27,10 +30,9 @@ pub enum Finished {
 ///
 /// [`cancel`]: LoadHandle::cancel
 pub struct LoadHandle {
-    pub paths: Vec<PathBuf>,
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<Progress>>,
-    result: mpsc::Receiver<Result<Loaded, LoadError>>,
+    result: mpsc::Receiver<Result<Arc<Dataset>, LoadError>>,
 }
 
 impl LoadHandle {
@@ -45,7 +47,7 @@ impl LoadHandle {
     /// `Some` once the load ended, whatever the outcome.
     pub fn try_finish(&self) -> Option<Finished> {
         match self.result.try_recv() {
-            Ok(Ok(loaded)) => Some(Finished::Loaded(Box::new(loaded))),
+            Ok(Ok(data)) => Some(Finished::Loaded(data)),
             Ok(Err(error)) => Some(Finished::Failed(error)),
             Err(mpsc::TryRecvError::Empty) => None,
             // A sender dropped without sending: the thread panicked. Say so instead of
@@ -70,19 +72,18 @@ fn spawn_with(
     let cancel = Arc::new(AtomicBool::new(false));
     let progress = Arc::new(Mutex::new(Progress::default()));
     let (tx, result) = mpsc::channel();
-    let (worker_cancel, worker_progress, worker_paths) =
-        (cancel.clone(), progress.clone(), paths.clone());
+    let (worker_cancel, worker_progress) = (cancel.clone(), progress.clone());
     thread::spawn(move || {
-        let outcome = work(&worker_paths, &worker_cancel, &|p| {
+        let outcome = work(&paths, &worker_cancel, &|p| {
             *worker_progress
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = p;
-        });
+        })
+        .map(|loaded| Arc::new(Dataset::new(loaded, paths)));
         // The receiver is gone when the window closed; nothing left to tell.
         let _ = tx.send(outcome);
     });
     LoadHandle {
-        paths,
         cancel,
         progress,
         result,
@@ -113,9 +114,9 @@ mod tests {
         panic!("load did not finish in 30 s");
     }
 
-    fn loaded(finished: Finished) -> Loaded {
+    fn loaded(finished: Finished) -> Arc<Dataset> {
         match finished {
-            Finished::Loaded(loaded) => *loaded,
+            Finished::Loaded(data) => data,
             other => panic!("expected a loaded store, got {other:?}"),
         }
     }
@@ -142,7 +143,7 @@ mod tests {
         let path = fixture("new-user-security.evtx");
         let before = fingerprint_file(&path).expect("fixture");
         let loaded = loaded(wait(&spawn(vec![path.clone()])));
-        assert!(!loaded.store.is_empty(), "the fixture holds events");
+        assert!(!loaded.loaded.store.is_empty(), "the fixture holds events");
         let after = fingerprint_file(&path).expect("fixture");
         assert_eq!(before.sha256, after.sha256);
         assert_eq!(before.size, after.size);
@@ -165,7 +166,102 @@ mod tests {
             fixture("Application_no_crc32.evtx"),
         ]);
         let loaded = loaded(wait(&handle));
-        assert_eq!(loaded.reports.len(), 2);
+        assert_eq!(loaded.loaded.reports.len(), 2);
         assert!(handle.progress().bytes_total > 0);
+    }
+
+    /// Measurement harness (P1): load to table-ready `Dataset`, and RSS after open, a second
+    /// open and a cancelled open. Run on an idle machine:
+    /// `cargo test -p nenrin-app --release perf_ -- --ignored --nocapture --test-threads=1`
+    mod perf {
+        use std::time::Instant;
+
+        use super::*;
+
+        /// 62,031 events; 17 copies make the 1,054,527-row set.
+        const COPIES_FOR_1M: usize = 17;
+
+        fn sample() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/samples/security_big_sample.evtx")
+        }
+
+        fn rss_mib() -> f64 {
+            let status = std::fs::read_to_string("/proc/self/status").expect("proc status");
+            let kib: f64 = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmRSS:"))
+                .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse().ok())
+                .expect("VmRSS line");
+            kib / 1024.0
+        }
+
+        fn load_average() -> String {
+            std::fs::read_to_string("/proc/loadavg")
+                .unwrap_or_default()
+                .split_whitespace()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+
+        fn poll(handle: &LoadHandle) -> Finished {
+            loop {
+                if let Some(result) = handle.try_finish() {
+                    return result;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn open(paths: Vec<PathBuf>) -> Arc<Dataset> {
+            loaded(poll(&spawn(paths)))
+        }
+
+        #[test]
+        #[ignore = "measurement; needs tests/samples and an idle machine"]
+        fn perf_load_to_dataset() {
+            for (name, copies) in [("big sample", 1), ("1M set", COPIES_FOR_1M)] {
+                for reading in 1..=3 {
+                    let paths = vec![sample(); copies];
+                    let start = Instant::now();
+                    let data = open(paths);
+                    let total = start.elapsed();
+                    println!(
+                        "{name} #{reading}: rows {} to table-ready dataset {:.0} ms, load avg {}",
+                        data.shown(),
+                        total.as_secs_f64() * 1e3,
+                        load_average()
+                    );
+                }
+            }
+        }
+
+        #[test]
+        #[ignore = "measurement; needs tests/samples and an idle machine"]
+        fn perf_rss_open_reopen_cancel() {
+            println!("start: {:.0} MiB, load avg {}", rss_mib(), load_average());
+            let paths = || vec![sample(); COPIES_FOR_1M];
+            let first = open(paths());
+            println!("after open: {:.0} MiB", rss_mib());
+            // The shell keeps the shown dataset until the new one arrives, then drops it.
+            let current = open(paths());
+            drop(first);
+            println!("after second open: {:.0} MiB", rss_mib());
+            let handle = spawn(paths());
+            thread::sleep(Duration::from_millis(500));
+            handle.cancel();
+            assert!(matches!(
+                poll(&handle),
+                Finished::Failed(LoadError::Cancelled)
+            ));
+            println!("after cancelled open: {:.0} MiB", rss_mib());
+            drop(current);
+            println!(
+                "after close: {:.0} MiB, load avg {}",
+                rss_mib(),
+                load_average()
+            );
+        }
     }
 }
