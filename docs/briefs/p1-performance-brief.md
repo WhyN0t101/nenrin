@@ -1,6 +1,6 @@
 # P1 brief: performance round
 
-Status: draft for owner approval. `main` (`0d0cd73`) holds M0 to M2b plus the lean pass. Rules in `AGENTS.md` apply, including Testing rules, the shared build folder and "Running the app window".
+Status: approved for work (owner, 2026-12-04: decisions 1 to 3 as recommended: `rayon` allowed; text search measured both ways, token index first; level 0 reads "Information" with "LogAlways" in the tooltip). `main` (`0d0cd73`) holds M0 to M2b plus the lean pass. Rules in `AGENTS.md` apply, including Testing rules, the shared build folder and "Running the app window".
 
 ## Goal
 
