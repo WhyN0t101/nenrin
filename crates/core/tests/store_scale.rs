@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use common::sample;
 use nenrin_core::evtx_source::{IngestParams, ingest_to_vec};
-use nenrin_core::filter::Filter;
+use nenrin_core::filter::{Filter, SortDir};
 use nenrin_core::model::Event;
 use nenrin_core::store::{Store, StoreBuilder};
 use nenrin_core::time::TsStatus;
@@ -117,6 +117,15 @@ fn store_scale() {
             store.filter(&combined).count()
         });
         bench("text 'administrator'", rows, || store.filter(&text).count());
+        let all = store.filter(&Filter::default());
+        let id = (rows / 2) as u32;
+        bench("position_of (sort flip)", rows, || {
+            store.position_of(&all, id, SortDir::Desc).unwrap_or(0)
+        });
+        bench("allocate and scan (old flip)", rows, || {
+            let shown = all.ids(SortDir::Desc);
+            shown.iter().position(|&r| r == id).unwrap_or(0)
+        });
         drop(store);
     }
 }

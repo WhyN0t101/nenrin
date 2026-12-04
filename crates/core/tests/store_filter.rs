@@ -355,3 +355,28 @@ fn text_search_agrees_with_the_naive_scan_on_edge_cases() {
         assert_eq!(got, expected, "query {q:?}");
     }
 }
+
+/// The sort flip asks for one row's position; the answer must equal the index of that row in
+/// the full display list, for every row, filtered or not, in both directions.
+#[test]
+fn position_of_matches_the_index_in_the_display_list() {
+    let events = synth::events(0x5EED, 3000);
+    let store = build(&events);
+    let mut rng = Rng(0xA11);
+    let filters =
+        std::iter::once(Filter::default()).chain((0..30).map(|_| random_filter(&mut rng)));
+    for f in filters {
+        let result = store.filter(&f);
+        for dir in [SortDir::Asc, SortDir::Desc] {
+            let shown = result.ids(dir);
+            for id in 0..events.len() as u32 + 2 {
+                let naive = shown.iter().position(|&r| r == id);
+                assert_eq!(
+                    store.position_of(&result, id, dir),
+                    naive,
+                    "id {id} {dir:?} {f:?}"
+                );
+            }
+        }
+    }
+}

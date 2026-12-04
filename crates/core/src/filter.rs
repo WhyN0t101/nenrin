@@ -257,6 +257,28 @@ impl Store {
         FilterResult { ids, known }
     }
 
+    /// Display position of row `id` within `result` for `dir`, or `None` when `result` does not
+    /// hold it. `result` must come from this store's [`Store::filter`]. Binary search on the
+    /// display keys, so it allocates nothing and costs O(log n).
+    pub fn position_of(&self, result: &FilterResult, id: u32, dir: SortDir) -> Option<usize> {
+        let has_instant = self.ts_status.get(id as usize)?.has_instant();
+        let (known, rest) = result.ids.split_at_checked(result.known)?;
+        if !has_instant {
+            // Rows without an instant follow the known ones in row order, in both directions.
+            let at = rest.partition_point(|&r| r < id);
+            return (rest.get(at) == Some(&id)).then_some(result.known + at);
+        }
+        let key = |r: u32| (self.ts_utc_ns.get(r as usize).copied(), r);
+        let at = known.partition_point(|&r| key(r) < key(id));
+        if known.get(at) != Some(&id) {
+            return None;
+        }
+        match dir {
+            SortDir::Asc => Some(at),
+            SortDir::Desc => result.known.checked_sub(at + 1),
+        }
+    }
+
     /// Slice of the time order holding rows with `from <= ts <= to` and a timestamp that has an instant.
     fn rows_in_range(&self, (from, to): (i64, i64)) -> &[u32] {
         let known = self.order.get(..self.known).unwrap_or_default();
