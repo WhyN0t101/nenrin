@@ -57,12 +57,9 @@ impl Dataset {
         self.result.rows(dir, pos..pos + 1).first().copied()
     }
 
-    /// Display position of store row `id` for `dir`. Linear; called on a sort flip, not per frame.
+    /// Display position of store row `id` for `dir`; binary search, no allocation.
     pub fn position_of(&self, id: u32, dir: SortDir) -> Option<usize> {
-        self.result
-            .rows(dir, 0..self.result.count())
-            .iter()
-            .position(|&candidate| candidate == id)
+        self.loaded.store.position_of(&self.result, id, dir)
     }
 
     pub fn row(&self, id: u32) -> Option<Row> {

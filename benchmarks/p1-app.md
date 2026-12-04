@@ -64,4 +64,22 @@ open adds nothing measurable.
 
 The fix is outside what this round may do alone: either one `mallopt(M_MMAP_THRESHOLD, ...)`
 call at start (needs an `unsafe` FFI exception; the crate forbids `unsafe`) or the tunable in
-the launcher environment. Sent to the orchestrator as a decision.
+the launcher environment. Accepted by the owner (2026-12-04): no `mallopt`, the plateau stays.
+
+## Sort flip: selected row's new position, 1M rows
+
+`TimelineDelegate::set_dir` on a 1,000,000-row dataset with a selection, timed over a
+Desc and back to Asc flip, halved. Release build.
+
+```
+cargo test -p nenrin-app --release perf_flip -- --ignored --nocapture
+```
+
+| | Readings | Load avg (1 min) |
+|-|----------|------------------|
+| Before (full-order copy and linear scan) | 1.438, 0.923, 0.885 ms | 0.56 |
+| After (`Store::position_of`, binary search) | 1.55, 0.17, 0.15 µs | 2.82 |
+
+The first reading of each includes a cold cache. 5M was not measured: the app test
+dataset is built through `StoreBuilder` and the core benchmark (`benchmarks/p1-core.md`)
+covers the method at scale.
