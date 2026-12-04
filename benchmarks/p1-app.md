@@ -64,7 +64,7 @@ open adds nothing measurable.
 
 The fix is outside what this round may do alone: either one `mallopt(M_MMAP_THRESHOLD, ...)`
 call at start (needs an `unsafe` FFI exception; the crate forbids `unsafe`) or the tunable in
-the launcher environment. Sent to the orchestrator as a decision.
+the launcher environment. Accepted by the owner (2026-12-04): no `mallopt`, the plateau stays.
 
 ## Sort flip: selected row's new position, 1M rows
 
