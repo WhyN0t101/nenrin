@@ -1,0 +1,111 @@
+name: release
+# Tag v*: build, package, create a DRAFT release (never published by this workflow).
+# workflow_dispatch: dry run; builds and uploads artifacts, creates no release.
+on:
+  push: { tags: ['v*'] }
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-linux }
+          - { os: windows-latest, target: x86_64-windows }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      REF_NAME: ${{ github.ref_name }}
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { toolchain: "1.100.1" }
+      - name: Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libfreetype-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-randr0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libvulkan-dev libegl1-mesa-dev
+      - name: Build both binaries
+        shell: bash
+        run: |
+          # ADR-033: split-debuginfo=packed makes the .dwp (Linux) or .pdb (Windows).
+          cargo build --release --locked -p nenrin-app -p nenrin-parser
+      - name: Package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: scripts/release-package.sh "$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nenrin-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  sums:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nenrin-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nenrin-SHA256SUMS
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    # Tag pushes only. The one job with write access; creates a draft, never publishes.
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: sums
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nenrin-*
+          path: dist
+          merge-multiple: true
+      - name: Verify checksums
+        run: cd dist && sha256sum --check SHA256SUMS
+      - name: Create draft release
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --draft \
+            --title "$TAG" \
+            --notes "Draft. Unsigned build. Verify against SHA256SUMS. Debug files (.dwp, .pdb) are for symbolising crash reports (ADR-033)."
