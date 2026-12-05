@@ -81,6 +81,12 @@ fn check_out_path(cli: &Cli) -> Result<(), String> {
 fn same_file(a: &Path, b: &Path) -> bool {
     // TWEAK: on Unix, compare `(dev, ino)` to close the symlink race between canonicalise and
     // open.
+    // A hard link is a second name for the same inode, which canonicalisation cannot see.
+    #[cfg(unix)]
+    if let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) {
+        use std::os::unix::fs::MetadataExt;
+        return (a.dev(), a.ino()) == (b.dev(), b.ino());
+    }
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -246,6 +252,26 @@ mod tests {
         let refused = check_out_path(&cli(&[&input], &input));
         let _ = std::fs::remove_file(&input);
         assert!(refused.expect_err("refused").contains("input file"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn out_may_not_name_a_hard_link_to_an_input() {
+        // Audit 6 T11: a hard link is a second name for the evidence file.
+        let dir = std::env::temp_dir();
+        let input = dir.join(format!("nenrin-hard-link-in-{}.log", std::process::id()));
+        let link = dir.join(format!("nenrin-hard-link-out-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::fs::write(&input, b"x").expect("temp file");
+        std::fs::hard_link(&input, &link).expect("hard link");
+        let refused = check_out_path(&cli(&[&input], &link));
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&input);
+        assert!(
+            refused
+                .expect_err("refused")
+                .contains("--out names an input file")
+        );
     }
 
     #[test]
