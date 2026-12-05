@@ -248,3 +248,34 @@ fn the_same_path_twice_loads_twice_with_two_source_ix() {
     let ix = |row: usize| loaded.store.row(row as u32).expect("row").source_ix();
     assert_eq!((ix(0), ix(events.len())), (0, 1));
 }
+
+/// Size and SHA-256 are from `sha256sum` and `stat` on the committed fixtures, not from the code.
+#[test]
+fn loaded_keeps_each_sources_recorded_fingerprint_in_input_order() {
+    let (a, b) = fixtures();
+    let loaded = load_evtx(&[&a, &b], &AtomicBool::new(false), &|_| {}).expect("load");
+    let got: Vec<(u64, String)> = loaded
+        .fingerprints
+        .iter()
+        .map(|f| (f.size, f.sha256_hex()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                69_632,
+                "6f9fe51d0a5dec63dc68f819e23bc14da5db0b75db4a68dfdf6b39f02868a379".to_string()
+            ),
+            (
+                69_632,
+                "2b128dc61812123a34ab2808502c6d48a0db6018e6b21bfb4f0be12d6dad2596".to_string()
+            ),
+        ]
+    );
+    let mtime = std::fs::metadata(&a)
+        .expect("meta")
+        .modified()
+        .expect("mtime");
+    assert_eq!(loaded.fingerprints[0].mtime, Some(mtime));
+    assert_eq!(loaded.fingerprints.len(), loaded.reports.len());
+}

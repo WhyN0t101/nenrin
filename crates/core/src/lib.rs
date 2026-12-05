@@ -16,6 +16,7 @@ pub mod filter;
 pub mod hash;
 pub mod load;
 pub mod model;
+pub mod raw_xml;
 pub mod store;
 pub mod time;
 
