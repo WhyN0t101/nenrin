@@ -130,7 +130,8 @@ Report: `docs/audits/audit-6-p1.md`. Verdict: no blocker. Fixes: `docs/reports/p
 | A6-02 Doc pass duplicated summary lines on 13 items | minor | fixed (`5b72084`) |
 | A6-03 `render_td` and `Severity` docs wrong | minor | fixed (`6d5c6f7`) |
 | A6-04 1M load delta "is machine load" not supported by the numbers | minor | open: re-run `perf_load_to_dataset` back to back at load under 2, or call it unexplained |
-| A6-05 No 5M window run; "under 2 s to first table" measured only to the dataset | minor | scheduled: P1 window runs on workspace 3 |
+| A6-05 No 5M window run; "under 2 s to first table" measured only to the dataset | minor | partly fixed: window runs in `benchmarks/p1-window.md` (60 Hz at 62k, 1M, 5M during load); load to first table frame blocked by P1-W1 |
+| P1-W1 `--bench` does not wait for the load, so `first_paint_s` is the empty window and 5M frames are mid-load | minor | open: bench should start after the first table frame and report load-to-table time; next app round |
 | A6-06 Ledger lagged on audit 5 items 8 and 14 | minor | fixed (this commit) |
 | A6-07 5M peak 1,487 to 1,515 MiB against a 1,536 MiB gate, thin margin | note | open: re-check on CI or Windows before v0.1 release notes |
 | A6-08 Facet filter about 15 % slower at 5M (12.6 to 13.4 ms) | note | accepted: far under the 60 ms gate; bisect when facets are next touched |
