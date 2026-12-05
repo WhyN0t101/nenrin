@@ -6,7 +6,7 @@ Nenrin is a forensic timeline viewer written in Rust. It reads Windows Event Log
 
 The name is Japanese. 年輪 (*nenrin*) means the annual rings of a tree: 年 is "year" and 輪 is "ring". Each ring is one period of growth, layered around the one before it, and together they record the passage of time. A timeline of artefacts is built the same way.
 
-**Status:** development build, not for casework. The app opens one or more `.evtx` files and shows them in a fast virtualised table with a status bar and an issues list. Filters, the inspector and the Local time zone come next (milestone M2c). The current state and the plan are in `docs/09-review-and-v0.1-scope.md` section 5.
+**Status:** development build, not for casework. The app opens one or more `.evtx` files and shows them in a fast virtualised table with a filter bar, a time histogram with a brush, an inspector with Raw XML, a groups tab, export with a manifest, and UTC or local time. Parsing runs in a separate worker process (`nenrin-parser`). The current state and the plan are in `docs/09-review-and-v0.1-scope.md` section 5.
 
 ## Run it
 

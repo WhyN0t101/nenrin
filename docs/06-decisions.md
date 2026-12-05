@@ -539,7 +539,7 @@ worker exists. Re-ingest on every open until the `.nrn` file is promoted.
 **Reopen if.** In-memory filtering misses the 5M budget in M1; then promote
 roaring indexes (ADR-006) before anything else.
 
-**Amendment (owner, 2026-12-05).** The workspace gains a third crate, `nenrin-parser`: a thin binary that depends only on `nenrin-core` (never GPUI) and is the worker of ADR-009. IPC framing and the host side live in `nenrin-core`, so both ends share one codec. Export (filtered CSV and JSONL with a manifest, NEN-027 C1 and C2) is promoted into the release round as a deliberate scope amendment (09 §4).
+**Amendment (owner, 2026-12-05).** The workspace gains a third crate, `nenrin-parser`: a thin binary that depends only on `nenrin-core` (never GPUI) and is the worker of ADR-009. IPC framing and the host side live in `nenrin-core`, so both ends share one codec. Export (filtered CSV and JSONL with a manifest, NEN-027 C1 and C2) is promoted into the release round as a deliberate scope amendment (09 §4). The density histogram with brush, inspector pivots (exact field equality only) and one-column grouping with click-to-filter (R1b) are promoted into the same round. The statement above that parsing runs in-process until ADR-009's worker exists no longer holds: the worker ships with this round and the app never parses in-process.
 
 ---
 

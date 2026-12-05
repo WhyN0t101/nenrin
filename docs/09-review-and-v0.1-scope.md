@@ -55,7 +55,7 @@ virtualised timeline, and let the analyst filter. Nothing else.
 
 | Area | v0.1 behaviour |
 |------|----------------|
-| Source | EVTX only (`evtx` crate, in-process, background thread). |
+| Source | EVTX only (`evtx` crate, in a separate `nenrin-parser` worker process, ADR-009). |
 | Evidence handling | Opened read-only; SHA-256 computed streaming before parse and re-checked after; size and mtime recorded and compared. Hash, path, size shown in the UI. |
 | Model | One normalised event type with provenance (`source_id`, `chunk_index`, `event_record_id`, parser version, flags incl. `recovered`). |
 | Time | `i64` ns UTC; raw FILETIME retained; EVTX source offset `0` recorded as stated by format; display UTC by default, Local as explicit toggle (ADR-023 otherwise unchanged). |
@@ -110,7 +110,7 @@ a need.
 |-------|------|------------------------------|
 | 1 | Query bar with the DSL; chips as views of the AST | 02 §5, ADR-010 |
 | 2 | Roaring indexes and token index (only if scan filtering misses the budget at 5M) | 02 §4.4, ADR-006 |
-| 3 | Density histogram and brush | 02 §7.6 |
+| 3 | Density histogram and brush (promoted into the release round, 2026-12-05: histogram, brush, inspector pivots, one-column grouping) | 02 §7.6 |
 | 4 | `.nrn` memory-mapped case file | 02 §4.5, ADR-007 |
 | 5 | CLI (`ingest`, `query`, `export`) and export with manifest | 08 NEN-016, NEN-027 |
 | 6 | Parser worker process (**release blocker** for any build used on real evidence) | 02 §6.6, ADR-009 |
@@ -121,7 +121,7 @@ a need.
 Rule for promoting an item: a measured need (a budget missed) or a concrete
 requirement, recorded as an ADR amendment. Not because it is already designed.
 
-**Amendment (owner, 2026-12-05).** Item 5 is promoted in part: export of the current filtered set to CSV and JSONL with a manifest (NEN-027, first two stages) ships in the release round, after audit 7 F6 and before the light theme. The CLI, histogram, grouping and deep XML search stay deferred.
+**Amendment (owner, 2026-12-05).** Item 5 is promoted in part: export of the current filtered set to CSV and JSONL with a manifest (NEN-027, first two stages) ships in the release round, after audit 7 F6 and before the light theme. The CLI and deep XML search stay deferred. The density histogram with brush, inspector pivots and one-column grouping (counts and click-to-filter) were promoted into the same round by the owner on 2026-12-05 (ADR-025 amendment); session and process keys and multi-row selection stay deferred.
 
 ---
 

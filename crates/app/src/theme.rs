@@ -38,28 +38,16 @@ pub struct Palette {
     pub information: u32,
     pub verbose: u32,
     /// Histogram strip bar; non-text, 3:1 on every surface and on the brush fill.
-    #[allow(dead_code, reason = "read by the strip once the app agent wires it")]
     pub strip_bar: u32,
     /// Fill behind the brushed range of the strip.
-    #[allow(dead_code, reason = "read by the strip once the app agent wires it")]
     pub brush_fill: u32,
     /// 2 px edges of the brushed range; non-text, 3:1 on every surface and on the brush fill.
-    #[allow(dead_code, reason = "read by the strip once the app agent wires it")]
     pub brush_edge: u32,
     /// "N events without a usable time" line next to the strip.
-    #[allow(dead_code, reason = "read by the strip once the app agent wires it")]
     pub unknown_time_text: u32,
     /// Count bar of a group row, drawn beside the label, never behind text.
-    #[allow(
-        dead_code,
-        reason = "read by the groups panel once the app agent wires it"
-    )]
     pub group_bar: u32,
     /// Background of a hovered group row on the raised panel.
-    #[allow(
-        dead_code,
-        reason = "read by the groups panel once the app agent wires it"
-    )]
     pub group_row_hover: u32,
 }
 
