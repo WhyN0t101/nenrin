@@ -88,8 +88,7 @@ impl Dataset {
 
     /// Store row id shown at display position `pos` for `dir`.
     pub fn id_at(&self, pos: usize, dir: SortDir) -> Option<u32> {
-        // stub: switch to `FilterResult::get` when the core agent's change is merged (T16).
-        self.result.rows(dir, pos..pos + 1).first().copied()
+        self.result.get(dir, pos)
     }
 
     /// Display position of store row `id` for `dir`; binary search, no allocation.
@@ -205,6 +204,7 @@ pub fn test_dataset_at_level(rows: &[(i64, nenrin_core::time::TsStatus)], level:
     let loaded = Loaded {
         store: builder.build(),
         reports: Vec::new(),
+        fingerprints: Vec::new(),
         issues: Vec::new(),
     };
     Dataset::new(loaded, Vec::new())

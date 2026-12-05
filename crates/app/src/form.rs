@@ -109,9 +109,9 @@ impl FilterForm {
             channels: self.channels.clone(),
             providers: self.providers.clone(),
             hosts: self.computers.clone(),
+            users: self.users.clone(),
             levels: self.levels.clone(),
             text: (!self.text.trim().is_empty()).then(|| self.text.clone()),
-            ..Filter::default()
         })
     }
 
@@ -248,7 +248,7 @@ mod tests {
             channels: vec!["Security".into()],
             providers: vec!["P".into()],
             computers: vec!["WS-014".into()],
-            users: vec![],
+            users: vec!["jdoe".into()],
         };
         let filter = form.to_filter(&Utc).expect("valid");
         assert_eq!(filter.text.as_deref(), Some("logon"));
@@ -258,6 +258,7 @@ mod tests {
         assert_eq!(filter.channels, ["Security"]);
         assert_eq!(filter.providers, ["P"]);
         assert_eq!(filter.hosts, ["WS-014"]);
+        assert_eq!(filter.users, ["jdoe"]);
     }
 
     #[test]

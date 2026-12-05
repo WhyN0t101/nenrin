@@ -1,9 +1,13 @@
 //! Inspector content (UI plan section 5) as plain data: what the Fields and Provenance tabs
 //! say about one row, and the states of the Raw XML tab. The view code lives in `shell.rs`.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 
 use nenrin_core::{
+    hash::Fingerprint,
     model::{EventFlags, Severity},
     store::RowView,
     time::{FILETIME_UNIX_EPOCH_TICKS, NS_PER_TICK, TsStatus},
@@ -47,9 +51,32 @@ pub struct Provenance {
     pub chunk_index: u32,
     pub event_record_id: u64,
     pub row_id: u32,
-    pub source_bytes: Option<u64>,
-    /// Leading hex of the SHA-256 the source id is cut from (ADR-028): 32 digits.
-    pub sha256_prefix: Option<String>,
+    /// Size, modified time and SHA-256 recorded when the file was read (ADR-028).
+    pub recorded: Option<Recorded>,
+}
+
+/// The fingerprint taken at ingest, as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub size: u64,
+    /// UTC, seven fraction digits; `None` when the file system gave no mtime.
+    pub mtime: Option<String>,
+    pub sha256: String,
+}
+
+impl Recorded {
+    fn of(fingerprint: &Fingerprint) -> Self {
+        let mtime = fingerprint
+            .mtime
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_nanos()).ok())
+            .map(format_instant);
+        Self {
+            size: fingerprint.size,
+            mtime,
+            sha256: fingerprint.sha256_hex(),
+        }
+    }
 }
 
 /// The selected row's inspector content.
@@ -141,7 +168,6 @@ impl Detail {
     pub fn of(data: &Dataset, id: u32) -> Option<Self> {
         let view = data.loaded.store.row(id)?;
         let source_ix = view.source_ix();
-        let report = data.loaded.reports.get(usize::from(source_ix));
         Some(Self {
             fields: fields(&view, data.zone()),
             provenance: Provenance {
@@ -150,8 +176,11 @@ impl Detail {
                 chunk_index: view.chunk_index(),
                 event_record_id: view.event_record_id(),
                 row_id: id,
-                source_bytes: report.map(|r| r.source_bytes),
-                sha256_prefix: report.map(|r| nenrin_core::hash::to_hex(&r.source_id)),
+                recorded: data
+                    .loaded
+                    .fingerprints
+                    .get(usize::from(source_ix))
+                    .map(Recorded::of),
             },
         })
     }

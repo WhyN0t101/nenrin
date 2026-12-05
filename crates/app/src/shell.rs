@@ -2,12 +2,16 @@
 //! The body is the empty state until a file is open, then the table; the issues panel can
 //! replace it. Loading runs in the background and shows in the status bar.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _,
-    Window, actions,
+    Subscription, Window, actions,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _, TitleBar,
         button::{Button, ButtonVariants as _},
@@ -17,17 +21,35 @@ use gpui_kit::{
         theme::Theme,
         v_flex,
     },
-    div, img, px,
+    div, img,
+    prelude::FluentBuilder as _,
+    px,
 };
 use nenrin_core::load::{LoadError, Progress};
 
 use crate::{
     data::Dataset,
+    filterbar::{FilterBar, FilterBarEvent},
+    inspector::RawXml,
     loader::{self, Finished, LoadHandle},
-    table::{ROW_HEIGHT, Source, Timeline, TimelineDelegate},
+    table::{ROW_HEIGHT, Source, Timeline, TimelineDelegate, TimelineEvent},
+    tz::{self, ZoneMode},
 };
 
-actions!(nenrin, [OpenFiles]);
+actions!(nenrin, [OpenFiles, ToggleZone, ToggleInspector]);
+
+/// Typing waits this long before the filter runs (plan 4.2).
+const TEXT_DEBOUNCE: Duration = Duration::from_millis(150);
+/// A filter slower than this dims the table and shows "Filtering" (plan 4.2).
+const SLOW_FILTER: Duration = Duration::from_millis(150);
+
+/// The inspector's tabs (plan section 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Fields,
+    Provenance,
+    RawXml,
+}
 
 /// Shown when the loader thread panicked.
 pub const LOADER_DIED: &str = "the loader stopped unexpectedly";
@@ -45,12 +67,28 @@ enum Body {
 /// Root view: title bar, body, status bar, and the background load state.
 pub struct Shell {
     body: Body,
-    dataset: Option<Arc<Dataset>>,
+    pub(crate) dataset: Option<Arc<Dataset>>,
     loading: Option<LoadHandle>,
     /// The last failed open; the previous state stays on screen.
     error: Option<String>,
     issues_open: bool,
     focus: FocusHandle,
+    pub(crate) filter_bar: Entity<FilterBar>,
+    zone: ZoneMode,
+    /// Bumped on every filter request; a result for an older number is dropped.
+    filter_gen: u64,
+    /// A filter is running and has taken longer than [`SLOW_FILTER`].
+    filtering: bool,
+    last_filter_ms: Option<f64>,
+    pub(crate) inspector_open: bool,
+    pub(crate) tab: Tab,
+    /// Store row id of the selected event.
+    pub(crate) selected: Option<u32>,
+    pub(crate) raw: RawXml,
+    /// The file the user chose for Raw XML after the original moved.
+    pub(crate) chosen: Option<PathBuf>,
+    pub(crate) raw_gen: u64,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Shell {
@@ -58,6 +96,11 @@ impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let filter_bar = cx.new(|cx| FilterBar::new(window, cx));
+        let on_bar = cx.subscribe_in(&filter_bar, window, |this, _, event, window, cx| {
+            let FilterBarEvent::Changed { debounce } = event;
+            this.request_filter(*debounce, window, cx);
+        });
         Self {
             body: Body::Empty,
             dataset: None,
@@ -65,6 +108,18 @@ impl Shell {
             error: None,
             issues_open: false,
             focus,
+            filter_bar,
+            zone: ZoneMode::Utc,
+            filter_gen: 0,
+            filtering: false,
+            last_filter_ms: None,
+            inspector_open: true,
+            tab: Tab::Fields,
+            selected: None,
+            raw: RawXml::Idle,
+            chosen: None,
+            raw_gen: 0,
+            _subscriptions: vec![on_bar],
         }
     }
 
@@ -121,12 +176,8 @@ impl Shell {
         };
         self.loading = None;
         match outcome {
-            Finished::Loaded(data) => {
-                self.body =
-                    Body::Table(cx.new(|cx| Timeline::new(Source::Data(data.clone()), window, cx)));
-                self.dataset = Some(data);
-                self.issues_open = false;
-            }
+            Finished::Loaded(data) => self.show_loaded(data, window, cx),
+            Finished::Rejected(reason) => self.error = Some(reason),
             // A cancel is the user's own choice; no message.
             Finished::Failed(LoadError::Cancelled) => {}
             Finished::Failed(error) => self.error = Some(error.to_string()),
@@ -134,6 +185,225 @@ impl Shell {
         }
         cx.notify();
         true
+    }
+
+    /// Replaces the view with a freshly loaded dataset; the filter and selection start over.
+    fn show_loaded(&mut self, data: Arc<Dataset>, window: &mut Window, cx: &mut Context<Self>) {
+        let data = Arc::new(data.with_zone(self.zone));
+        let timeline = cx.new(|cx| Timeline::new(Source::Data(data.clone()), window, cx));
+        let follow = cx.subscribe(&timeline, |this, _, event: &TimelineEvent, cx| {
+            let TimelineEvent::Selected(id) = event;
+            this.select(*id, cx);
+        });
+        self._subscriptions.truncate(1);
+        self._subscriptions.push(follow);
+        self.filter_gen += 1;
+        self.filtering = false;
+        self.last_filter_ms = None;
+        self.selected = None;
+        self.raw = RawXml::Idle;
+        self.chosen = None;
+        self.filter_bar.update(cx, |bar, cx| {
+            bar.clear_all(window, cx);
+            bar.set_store(&data.loaded.store, window, cx);
+        });
+        self.body = Body::Table(timeline);
+        self.dataset = Some(data);
+        self.issues_open = false;
+    }
+
+    /// Runs the filter now or after the typing debounce.
+    fn request_filter(&mut self, debounce: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_gen += 1;
+        let generation = self.filter_gen;
+        if !debounce {
+            self.run_filter(window, cx);
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(TEXT_DEBOUNCE).await;
+            let _ = this.update_in(cx, |shell, window, cx| {
+                if shell.filter_gen == generation {
+                    shell.run_filter(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Converts the form and scans the store off the UI thread. A newer request makes this
+    /// result stale; it is dropped when it arrives (the scan itself cannot be interrupted).
+    fn run_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(data) = self.dataset.clone() else {
+            return;
+        };
+        let form = self.filter_bar.read(cx).form().clone();
+        let filter = match form.to_filter(tz::provider(self.zone)) {
+            Ok(filter) => filter,
+            Err(errors) => {
+                self.filter_bar
+                    .update(cx, |bar, cx| bar.set_errors(errors, cx));
+                return;
+            }
+        };
+        self.filter_bar
+            .update(cx, |bar, cx| bar.set_errors(Default::default(), cx));
+        let generation = self.filter_gen;
+        let started = Instant::now();
+        let loaded = data.loaded.clone();
+        let scan = cx
+            .background_executor()
+            .spawn(async move { loaded.store.filter(&filter) });
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SLOW_FILTER).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.filter_gen == generation && !shell.filtering {
+                    shell.filtering = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = scan.await;
+            let _ = this.update_in(cx, |shell, _, cx| {
+                if shell.filter_gen != generation {
+                    return;
+                }
+                shell.filtering = false;
+                shell.last_filter_ms = Some(started.elapsed().as_secs_f64() * 1e3);
+                shell.show_result(data.with_result(result), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Puts `data` under the table and keeps the shell's copy in step.
+    fn show_result(&mut self, data: Dataset, cx: &mut Context<Self>) {
+        let data = Arc::new(data);
+        self.dataset = Some(data.clone());
+        if let Body::Table(timeline) = &self.body {
+            timeline.update(cx, |timeline, cx| {
+                timeline.set_source(Source::Data(data), cx)
+            });
+        }
+        cx.notify();
+    }
+
+    /// Switches between UTC and local time; stored instants do not change (ADR-027).
+    pub(crate) fn toggle_zone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.zone = self.zone.toggled();
+        let zone = self.zone;
+        self.filter_bar
+            .update(cx, |bar, cx| bar.set_zone(zone, window, cx));
+        if let Some(data) = self.dataset.clone() {
+            self.show_result(data.with_zone(zone), cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.inspector_open = !self.inspector_open;
+        cx.notify();
+    }
+
+    /// The table's selection changed; the inspector follows.
+    fn select(&mut self, id: Option<u32>, cx: &mut Context<Self>) {
+        if self.selected == id {
+            return;
+        }
+        self.selected = id;
+        self.raw = RawXml::Idle;
+        self.chosen = None;
+        self.raw_gen += 1;
+        cx.notify();
+    }
+
+    /// Opens an inspector tab; Raw XML loads the first time it is shown for a row.
+    pub(crate) fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == Tab::RawXml && self.raw == RawXml::Idle {
+            self.load_raw(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Re-reads the selected record's XML off the UI thread.
+    pub(crate) fn load_raw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(data), Some(id)) = (self.dataset.clone(), self.selected) else {
+            return;
+        };
+        self.raw_gen += 1;
+        let generation = self.raw_gen;
+        self.raw = RawXml::Loading;
+        let chosen = self.chosen.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { crate::rawxml::load(&data, id, chosen.as_deref()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let state = work.await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.raw_gen == generation {
+                    shell.raw = state;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Checks `path` against the recorded size and SHA-256 off the UI thread; only a match is
+    /// used for Raw XML (plan 5.4).
+    pub(crate) fn use_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(data), Some(id)) = (self.dataset.clone(), self.selected) else {
+            return;
+        };
+        self.raw_gen += 1;
+        let generation = self.raw_gen;
+        self.raw = RawXml::Loading;
+        let checked = path.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { crate::rawxml::verify_chosen(&data, id, &checked) });
+        cx.spawn_in(window, async move |this, cx| {
+            let verdict = work.await;
+            let _ = this.update_in(cx, |shell, window, cx| {
+                if shell.raw_gen != generation {
+                    return;
+                }
+                match verdict {
+                    Ok(()) => {
+                        shell.chosen = Some(path);
+                        shell.load_raw(window, cx);
+                    }
+                    Err(message) => {
+                        shell.raw = RawXml::WrongFile { message };
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// "Choose file...": a read-only picker for one file.
+    pub(crate) fn choose_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose the source EVTX file".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = picked.await
+                && let Some(path) = paths.pop()
+            {
+                let _ = this.update_in(cx, |shell, window, cx| shell.use_file(path, window, cx));
+            }
+        })
+        .detach();
     }
 
     /// Opens the file dialog and starts a load for the chosen paths.
@@ -217,6 +487,15 @@ impl Shell {
                                 .text_size(px(12.))
                                 .text_color(cx.theme().muted_foreground)
                                 .child("v0.1 dev"),
+                        )
+                        .child(
+                            Button::new("zone-switch")
+                                .ghost()
+                                .small()
+                                .label(format!("{} time", self.zone.toggled().label()))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.toggle_zone(window, cx)),
+                                ),
                         )
                         .child(
                             Button::new("theme-switch")
@@ -383,11 +662,17 @@ impl Shell {
                 ));
             }
         };
+        let filter_note = match (self.filtering, self.last_filter_ms) {
+            (true, _) => " \u{b7} Filtering".to_string(),
+            (false, Some(ms)) => format!(" \u{b7} filter {ms:.0} ms"),
+            (false, None) => String::new(),
+        };
         let bar = bar.left(format!(
-            "{} of {} \u{b7} memory {} \u{b7} UTC",
+            "{} of {}{filter_note} \u{b7} memory {} \u{b7} {}",
             group_thousands(shown),
             group_thousands(total),
             memory_text(),
+            self.zone.label(),
         ));
         if issues == 0 {
             return bar;
@@ -464,9 +749,7 @@ impl Render for Shell {
         } else {
             match &self.body {
                 Body::Empty => self.empty_state(cx).into_any_element(),
-                Body::Table(timeline) => {
-                    div().size_full().child(timeline.clone()).into_any_element()
-                }
+                Body::Table(timeline) => self.table_body(timeline.clone(), cx).into_any_element(),
             }
         };
         v_flex()
@@ -474,6 +757,8 @@ impl Render for Shell {
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenFiles, window, cx| this.prompt_open(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleZone, window, cx| this.toggle_zone(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_inspector(cx)))
             .child(self.title_bar(cx))
             .child(
                 div()
@@ -483,6 +768,88 @@ impl Render for Shell {
                     .child(body),
             )
             .child(self.status_bar(cx))
+    }
+}
+
+impl Shell {
+    /// Filter rows, then the table (dimmed while a slow filter runs) beside the inspector.
+    fn table_body(&self, timeline: Entity<Timeline>, cx: &mut Context<Self>) -> impl IntoElement {
+        let no_rows = self.dataset.as_ref().is_some_and(|data| data.shown() == 0);
+        let table = div()
+            .relative()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .when(self.filtering, |this| this.opacity(0.6))
+            .child(timeline)
+            .when(no_rows, |this| this.child(self.empty_result(cx)));
+        v_flex()
+            .size_full()
+            .when(self.dataset.is_some(), |this| {
+                this.child(self.filter_bar.clone())
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(table)
+                    .when(self.inspector_open && self.dataset.is_some(), |this| {
+                        this.child(self.inspector(cx))
+                    }),
+            )
+    }
+
+    /// The table body when no row matches (plan 4.3): what is active, each with its own button.
+    fn empty_result(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let total = self.dataset.as_ref().map_or(0, |data| data.total());
+        let active = self.filter_bar.read(cx).form().active();
+        let buttons = active.into_iter().enumerate().map(|(ix, (kind, name))| {
+            Button::new(("clear-one", ix))
+                .ghost()
+                .small()
+                .label(format!("{name} \u{d7}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.filter_bar
+                        .update(cx, |bar, cx| bar.clear(kind, window, cx));
+                }))
+        });
+        v_flex()
+            .absolute()
+            .top(px(crate::table::HEADER_HEIGHT))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(cx.theme().background)
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_semibold()
+                    .child("No events match these filters."),
+            )
+            .child(
+                div()
+                    .text_color(muted)
+                    .child(format!("0 of {} events.", group_thousands(total))),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(4.))
+                    .children(buttons),
+            )
+            .child(
+                Button::new("clear-all-empty")
+                    .label("Clear all filters")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.filter_bar
+                            .update(cx, |bar, cx| bar.clear_all(window, cx));
+                    })),
+            )
     }
 }
 
