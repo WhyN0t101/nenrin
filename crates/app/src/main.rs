@@ -5,12 +5,14 @@
 mod assets;
 mod bench;
 mod data;
+mod form;
 mod loader;
 mod rows;
 mod severity;
 mod shell;
 mod table;
 mod theme;
+mod tz;
 
 use std::{
     ffi::OsString,
