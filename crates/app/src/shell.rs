@@ -776,7 +776,9 @@ impl Shell {
             .flex_1()
             .h_full()
             .min_w_0()
-            .when(self.filter.is_slow(), |this| this.opacity(0.6))
+            .when(self.filter.is_slow(), |this| {
+                this.opacity(crate::theme::DIMMED_TABLE_OPACITY)
+            })
             .child(timeline)
             .when(no_rows, |this| this.child(self.empty_result(cx)));
         v_flex()

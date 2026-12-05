@@ -21,7 +21,7 @@ use nenrin_core::store::Store;
 
 use crate::{
     form::{FilterForm, FormErrors, Kind, level_word},
-    theme::{AMBER, color},
+    theme::{Palette, color},
     tz::ZoneMode,
 };
 
@@ -100,6 +100,17 @@ fn level_facets() -> Vec<Facet> {
             label: level_word(level).into(),
         })
         .collect()
+}
+
+/// The underline colour of a field: the error border wins over the filled underline.
+fn field_line(palette: &Palette, filled: bool, error: bool) -> Option<u32> {
+    if error {
+        Some(palette.error_border)
+    } else if filled {
+        Some(palette.field_underline)
+    } else {
+        None
+    }
 }
 
 impl FilterBar {
@@ -303,12 +314,15 @@ impl FilterBar {
     }
 
     /// A control with the amber underline when it holds a value (plan 4.1).
-    fn marked(&self, filled: bool, cx: &Context<Self>, control: impl IntoElement) -> gpui_kit::Div {
-        let line = if filled {
-            color(AMBER)
-        } else {
-            cx.theme().transparent
-        };
+    fn marked(
+        &self,
+        filled: bool,
+        error: bool,
+        cx: &Context<Self>,
+        control: impl IntoElement,
+    ) -> gpui_kit::Div {
+        let palette = Palette::for_mode(cx.theme().is_dark());
+        let line = field_line(palette, filled, error).map_or(cx.theme().transparent, color);
         div()
             .border_b(px(UNDERLINE))
             .border_color(line)
@@ -351,16 +365,19 @@ impl Render for FilterBar {
             .items_center()
             .child(div().flex_1().min_w(px(200.)).child(self.marked(
                 !form.text.trim().is_empty(),
+                false,
                 cx,
                 Input::new(&self.search).cleanable(true),
             )))
             .child(div().w(px(TIME_FIELD_WIDTH)).child(self.marked(
                 !form.from.trim().is_empty(),
+                self.errors.from.is_some(),
                 cx,
                 Input::new(&self.from),
             )))
             .child(div().w(px(TIME_FIELD_WIDTH)).child(self.marked(
                 !form.to.trim().is_empty(),
+                self.errors.to.is_some(),
                 cx,
                 Input::new(&self.to),
             )))
@@ -379,21 +396,25 @@ impl Render for FilterBar {
             .items_center()
             .child(self.marked(
                 !form.levels.is_empty(),
+                false,
                 cx,
                 combo(&self.level, count(form.levels.len(), "Level"), 150.),
             ))
             .child(self.marked(
                 !form.event_ids.trim().is_empty(),
+                self.errors.event_ids.is_some(),
                 cx,
                 div().w(px(150.)).child(Input::new(&self.event_ids)),
             ))
             .child(self.marked(
                 !form.channels.is_empty(),
+                false,
                 cx,
                 combo(&self.channel, count(form.channels.len(), "Channel"), 190.),
             ))
             .child(self.marked(
                 !form.providers.is_empty(),
+                false,
                 cx,
                 combo(
                     &self.provider,
@@ -403,6 +424,7 @@ impl Render for FilterBar {
             ))
             .child(self.marked(
                 !form.computers.is_empty(),
+                false,
                 cx,
                 combo(
                     &self.computer,
@@ -412,6 +434,7 @@ impl Render for FilterBar {
             ))
             .child(self.marked(
                 !form.users.is_empty(),
+                false,
                 cx,
                 combo(&self.user, count(form.users.len(), "User"), 180.),
             ));
@@ -428,5 +451,21 @@ impl Render for FilterBar {
             bar = bar.child(div().px(px(12.)).child(line));
         }
         bar
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{DARK, LIGHT};
+
+    #[test]
+    fn a_field_line_uses_the_palette_tokens_and_errors_win() {
+        // Audit 7 F9: the tokens, not the AMBER constant, so the light theme follows.
+        assert_eq!(field_line(&LIGHT, true, false), Some(LIGHT.field_underline));
+        assert_ne!(LIGHT.field_underline, DARK.field_underline);
+        assert_eq!(field_line(&DARK, true, true), Some(DARK.error_border));
+        assert_eq!(field_line(&DARK, false, true), Some(DARK.error_border));
+        assert_eq!(field_line(&DARK, false, false), None);
     }
 }
