@@ -90,8 +90,6 @@ impl Palette {
 
     /// Serialises this palette as one toolkit theme object.
     fn json(&self) -> String {
-        // TWEAK: build this with `serde_json` if the app ever gains it, so names and values are
-        // escaped and the structure is checked.
         let h = |c: u32| format!("#{c:06x}");
         format!(
             r##"{{

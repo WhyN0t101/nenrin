@@ -58,8 +58,6 @@ pub const MARKER_GAP_PX: f32 = 6.0;
 /// Shape (10 px, vertically centred) followed by the word.
 pub fn marker(severity: Severity, cx: &App) -> impl IntoElement {
     let tint = tint(severity, Theme::global(cx).is_dark());
-    // TWEAK: expose the 10 px shape and 6 px gap as constants so the column-width test cannot
-    // drift.
     div()
         .flex()
         .items_center()

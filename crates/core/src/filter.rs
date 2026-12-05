@@ -60,8 +60,6 @@ impl FilterResult {
     pub fn rows(&self, dir: SortDir, range: Range<usize>) -> Vec<u32> {
         let end = range.end.min(self.ids.len());
         let start = range.start.min(end);
-        // TWEAK: this allocates a Vec per call; a direct `get(dir, pos)` would remove the
-        // one-element allocation in `Dataset::id_at`.
         (start..end)
             .filter_map(|pos| {
                 let at = match dir {
@@ -213,8 +211,6 @@ impl Store {
         {
             return none;
         }
-        // TWEAK: handle event codes and levels through the same empty-set early return so all
-        // constrained fields share one rule.
         let codes = (!filter.event_codes.is_empty()).then_some(&filter.event_codes);
         let levels: Option<Vec<u16>> = (!filter.levels.is_empty())
             .then(|| filter.levels.iter().map(|&l| u16::from(l)).collect());

@@ -462,8 +462,6 @@ fn refresh_header(
     frames: usize,
     window: &mut Window,
 ) {
-    // TWEAK: remove this workaround once gpui-component recalculates the visible leaf-column
-    // range on first layout.
     if frames == 0 {
         return;
     }

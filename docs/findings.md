@@ -100,13 +100,13 @@ Report: `docs/audits/audit-5-m2b.md`. Verdict: merge after small fixes (done). A
 | 5 Header fix has no automated guard; "four frames" found by trial | low | open: window check on the owner's screen; better trigger is measuring the table bounds |
 | 6 Unknown time not muted, raw value not shown | low | scheduled: M2c (inspector shows `ts_raw`) |
 | 7 `--out` could overwrite an input file | low | fixed (`4d2268d`) |
-| 8 `position_of` scans all rows on a sort flip | low | open: measure at 5M |
+| 8 `position_of` scans all rows on a sort flip | low | fixed (P1: `43dba1c`, `772cfe6`; binary search, under 0.05 ms at 5M, flip 0.15 to 1.55 µs at 1M) |
 | 9 Commit subject of `c2427be` is 73 characters | low | accepted |
 | 10 Real-data table shows the group as `user` (known-wrong attribution, ADR-032) | low | scheduled: M2c |
 | 11 Test gaps: 65,535 sources, `issue_label(2)`, `issue_total` | low | `issue_label` and `issue_total` fixed (`e589baf`); the 65,535-source test is scheduled: next core round |
 | 12 Ledger lagged; benchmark note cites numbers with no artifact | info | fixed (this commit; numbers marked) |
 | 13 Opening during a load briefly builds two stores | info | accepted (owner, 2026-12-04): RSS after reopen plateaus about 560 MiB at 1M rows from glibc retention, not a leak (305 MiB with `glibc.malloc.mmap_threshold`); no `unsafe` `mallopt`; see `docs/reports/p1-app.md` |
-| 14 Level 0 shows `Unknown` | info | open: owner decision on the word |
+| 14 Level 0 shows `Unknown` | info | fixed (P1: `f0e2535`; owner chose "Information" with a LogAlways tooltip) |
 
 ## Lean pass and test audit (`0d0cd73`)
 
@@ -120,11 +120,52 @@ Reports: `docs/reports/lean-pass.md`, `docs/reports/test-audit.md`. No separate 
 | `gpui-kit` `assets` feature pulls `tokio`, `hyper`, `rustls`, `ring` (target-gated) | accepted: the app uses the toolkit icons it provides; revisit if icons are bundled |
 | Release binary size | fixed (ADR-033) |
 
+## Audit 6: P1 (`ff6dcfd`, comprehensive tier, first TWEAK review)
+
+Report: `docs/audits/audit-6-p1.md`. Verdict: no blocker. Fixes: `docs/reports/p1-audit-fixes.md`, merged in `2ee42ee`.
+
+| Finding | Severity | Status |
+|---|---|---|
+| A6-01 LogAlways tooltip test had no negative case | minor | fixed (`4612c10`) |
+| A6-02 Doc pass duplicated summary lines on 13 items | minor | fixed (`5b72084`) |
+| A6-03 `render_td` and `Severity` docs wrong | minor | fixed (`6d5c6f7`) |
+| A6-04 1M load delta "is machine load" not supported by the numbers | minor | open: re-run `perf_load_to_dataset` back to back at load under 2, or call it unexplained |
+| A6-05 No 5M window run; "under 2 s to first table" measured only to the dataset | minor | scheduled: P1 window runs on workspace 3 |
+| A6-06 Ledger lagged on audit 5 items 8 and 14 | minor | fixed (this commit) |
+| A6-07 5M peak 1,487 to 1,515 MiB against a 1,536 MiB gate, thin margin | note | open: re-check on CI or Windows before v0.1 release notes |
+| A6-08 Facet filter about 15 % slower at 5M (12.6 to 13.4 ms) | note | accepted: far under the 60 ms gate; bisect when facets are next touched |
+| A6-09 `position_of` benchmark resolution coarser than the effect | note | accepted |
+| A6-10 Pending window commands need the owner's workspace 3 confirmation | note | accepted: standing rule |
+
+### TWEAK record
+
+Owner proposals judged by audit 6 (`AGENTS.md`, "TWEAK annotations"). All 17 lines were removed in this commit; line numbers are at `ff6dcfd`. Full reasoning is in the audit report.
+
+| # | File:line | Original text | Verdict | Outcome |
+|---|---|---|---|---|
+| T1 | `crates/core/src/evtx_source.rs:232` | downcast the panic payload and include it in the issue message so a parser panic is diagnosable. | adopt later | scheduled with the panic-guard test hook (audit 1 item) |
+| T2 | `crates/core/src/load.rs:134` | after a store error the tick cancels the ingest, so the evidence guard is not verified on this path; verify before returning if integrity matters here. | reject | load returns `Err`, no data kept; ADR-028 covers ingested data |
+| T3 | `crates/core/src/model.rs:112` | implement `Display` for `IssueCode` so the issues panel can print stable words instead of relying on `{:?}`. | adopt later | scheduled with issues-panel or export work |
+| T4 | `crates/core/src/time.rs:95` | an `Ok` instant that is not a whole 100 ns tick is floored silently; return `None` or document the alignment if sub-tick instants ever reach the store. | reject | no non-test caller; EVTX instants are tick-aligned (ADR-027) |
+| T5 | `crates/core/src/filter.rs:63` | this allocates a Vec per call; a direct `get(dir, pos)` would remove the one-element allocation in `Dataset::id_at`. | adopt later | scheduled: M2c filter bar, with T16 |
+| T6 | `crates/core/src/filter.rs:216` | handle event codes and levels through the same empty-set early return so all constrained fields share one rule. | reject | codes and levels cannot be constrained and empty |
+| T7 | `crates/core/src/store.rs:68` | the map key and the vector currently hold two allocations per distinct string; an `Rc<str>` or index-based interner would halve that. | reject | kilobytes only; `Rc<str>` makes `Store` `!Send` |
+| T8 | `crates/core/src/store.rs:347` | pre-check all five interners before mutating any of them, so a failed push leaves the interners untouched as well as the columns. | reject | no caller can observe the partial state |
+| T9 | `crates/app/src/severity.rs:56` | expose the 10 px shape and 6 px gap as constants so the column-width test cannot drift. | adopt now | fixed (`3962d4b`) |
+| T10 | `crates/app/src/bench.rs:128` | this panics on an empty slice; return `Option` or add `debug_assert!(!sorted.is_empty())` to make the precondition explicit. | reject | only caller guarantees 1,200 frames |
+| T11 | `crates/app/src/main.rs:82` | on Unix, compare `(dev, ino)` to close the symlink race between canonicalise and open. | adopt now (reworded) | fixed (`fe8c791`): closes the hard-link gap to an input file |
+| T12 | `crates/app/src/theme.rs:95` | build this with `serde_json` if the app ever gains it, so names and values are escaped and the structure is checked. | reject | all values are compile-time constants; new dependency for no change |
+| T13 | `crates/app/src/loader.rs:80` | keep the `JoinHandle` so the shell can join a finished loader or cancel it when the window closes; today the thread is detached. | adopt later | scheduled: M2c, as `Drop for LoadHandle` cancelling; needs a window run |
+| T14 | `crates/app/src/shell.rs:97` | a generation token would retire the previous poll loop immediately instead of letting it observe the new handle. | reject | `poll_load` is idempotent; cost one timer |
+| T15 | `crates/app/src/shell.rs:275` | this rebuilds every issue row each frame; a virtualized list would keep large issue sets cheap. | adopt later | scheduled with issues-panel work; measure with `--bench` |
+| T16 | `crates/app/src/data.rs:62` | `FilterResult::rows` allocates a Vec for the one-element range; a direct accessor would remove this per-cell allocation. | adopt later | scheduled: M2c filter bar, with T5 |
+| T17 | `crates/app/src/table.rs:466` | remove this workaround once gpui-component recalculates the visible leaf-column range on first layout. | adopt later | re-test on the next approved toolkit bump |
+
 ## Standing items (not tied to one audit)
 
-- Parse speed is 34 MiB/s against a 50 MiB/s target; scheduled: P1.
-- Text search is the slow filter path (about 82 ms at 1M, 444 ms at 5M); scheduled: P1.
-- Level 0 (all Security events) shows `Unknown`; owner decision pending (recommendation: "Information", as Event Viewer shows).
+- Parse speed: fixed in P1 measurement, 63 to 65 MiB/s single thread against the 50 MiB/s target (`benchmarks/p1-core.md`).
+- Text search: fixed in P1, 36 to 39 ms at 5M (was 1,079 to 1,181 ms).
+- Level 0: fixed in P1, shows "Information" with a LogAlways tooltip.
 - A shared build folder across worktrees once served a stale test binary (2026-12-01); always rebuild after merges before trusting a failure.
 - The first run after each GPUI build is slow (p95 47 ms, cause unknown).
 - Windows is covered only by CI; no manual Windows run yet.

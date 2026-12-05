@@ -77,8 +77,6 @@ fn spawn_with(
     let progress = Arc::new(Mutex::new(Progress::default()));
     let (tx, result) = mpsc::channel();
     let (worker_cancel, worker_progress) = (cancel.clone(), progress.clone());
-    // TWEAK: keep the `JoinHandle` so the shell can join a finished loader or cancel it when the
-    // window closes; today the thread is detached.
     thread::spawn(move || {
         let outcome = work(&paths, &worker_cancel, &|p| {
             *worker_progress

@@ -94,8 +94,6 @@ impl Shell {
         self.error = None;
         self.loading = Some(loader::spawn(paths));
         cx.notify();
-        // TWEAK: a generation token would retire the previous poll loop immediately instead of
-        // letting it observe the new handle.
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOAD_POLL).await;
@@ -272,8 +270,6 @@ impl Shell {
             return div().into_any_element();
         };
         let stored = &data.loaded.issues;
-        // TWEAK: this rebuilds every issue row each frame; a virtualized list would keep large
-        // issue sets cheap.
         let rows = stored.iter().take(ISSUES_SHOWN).map(|entry| {
             let issue = &entry.issue;
             let place = match (issue.chunk_index, issue.event_record_id) {

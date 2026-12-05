@@ -125,8 +125,6 @@ fn record(s: &mut State, now: Instant) -> bool {
 
 /// Nearest-rank percentile of an ascending, non-empty slice.
 fn percentile(sorted: &[f64], p: f64) -> f64 {
-    // TWEAK: this panics on an empty slice; return `Option` or add
-    // `debug_assert!(!sorted.is_empty())` to make the precondition explicit.
     let ix = ((sorted.len() as f64 * p).ceil() as usize).saturating_sub(1);
     sorted[ix.min(sorted.len() - 1)]
 }

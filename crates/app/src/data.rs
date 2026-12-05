@@ -57,8 +57,6 @@ impl Dataset {
 
     /// Store row id shown at display position `pos` for `dir`.
     pub fn id_at(&self, pos: usize, dir: SortDir) -> Option<u32> {
-        // TWEAK: `FilterResult::rows` allocates a Vec for the one-element range; a direct
-        // accessor would remove this per-cell allocation.
         self.result.rows(dir, pos..pos + 1).first().copied()
     }
 

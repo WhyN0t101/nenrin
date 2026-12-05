@@ -65,8 +65,6 @@ impl Interner {
             .ok()
             .filter(|&id| id != ABSENT && id < max_strings)
             .ok_or(StoreError::TooManyStrings)?;
-        // TWEAK: the map key and the vector currently hold two allocations per distinct
-        // string; an `Rc<str>` or index-based interner would halve that.
         let boxed: Box<str> = s.into();
         self.strings.push(boxed.clone());
         self.ids.insert(boxed, id);
@@ -342,8 +340,6 @@ impl StoreBuilder {
             .filter(|&end| end <= limits.max_arena_bytes)
             .ok_or(StoreError::ArenaFull)?;
 
-        // TWEAK: pre-check all five interners before mutating any of them, so a failed push
-        // leaves the interners untouched as well as the columns.
         let s = &mut self.store;
         let opt = |i: &mut Interner, v: &Option<String>| match v {
             Some(v) => i.intern(v, limits.max_strings),

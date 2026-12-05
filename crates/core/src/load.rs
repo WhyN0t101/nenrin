@@ -129,8 +129,6 @@ pub fn load_evtx<P: AsRef<Path>>(
                 true
             },
         );
-        // TWEAK: after a store error the tick cancels the ingest, so the evidence guard is not
-        // verified on this path; verify before returning if integrity matters here.
         if let Some(e) = store_err.into_inner() {
             return Err(e.into());
         }

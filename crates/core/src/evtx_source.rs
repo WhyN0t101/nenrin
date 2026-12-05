@@ -229,8 +229,6 @@ impl Run {
                 Ok(None) => return,
                 Err(_) => {
                     // The cursor may not have advanced; stop rather than loop forever.
-                    // TWEAK: downcast the panic payload and include it in the issue message so a
-                    // parser panic is diagnosable.
                     self.issue(
                         IssueSeverity::Fatal,
                         IssueCode::ChunkPanic,

@@ -79,8 +79,6 @@ fn check_out_path(cli: &Cli) -> Result<(), String> {
 
 /// True when both paths name the same file; canonicalisation is best-effort.
 fn same_file(a: &Path, b: &Path) -> bool {
-    // TWEAK: on Unix, compare `(dev, ino)` to close the symlink race between canonicalise and
-    // open.
     // A hard link is a second name for the same inode, which canonicalisation cannot see.
     #[cfg(unix)]
     if let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) {

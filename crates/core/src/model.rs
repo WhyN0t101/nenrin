@@ -108,8 +108,6 @@ pub enum IssueSeverity {
     Fatal,
 }
 
-// TWEAK: implement `Display` for `IssueCode` so the issues panel can print stable words
-// instead of relying on `{:?}`.
 /// Stable machine-readable issue codes, counted per code in the report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub enum IssueCode {
