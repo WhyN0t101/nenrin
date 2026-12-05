@@ -1,0 +1,216 @@
+//! Inspector pivots (design 5.5): the four "Find related" actions for one row, each built by
+//! core `pivot_filter` from stored fields only, and how a pivot rewrites the filter form.
+
+use nenrin_core::{
+    filter::Filter,
+    pivot::{Pivot, PivotError, pivot_filter},
+    time::TsStatus,
+};
+
+use crate::{
+    data::Dataset,
+    form::FilterForm,
+    strip::range_texts,
+    tz::{self, ZoneMode},
+};
+
+/// One button: its text, and the filter it applies or the reason it cannot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PivotOption {
+    pub pivot: Pivot,
+    pub title: &'static str,
+    /// The row's value shown in the button, empty when there is none.
+    pub value: String,
+    pub outcome: Result<Filter, String>,
+}
+
+/// The four options for store row `id` of `data`, `None` when the id is not in the store.
+pub fn options(data: &Dataset, id: u32) -> Option<[PivotOption; 4]> {
+    let row = data.loaded.store.row(id)?;
+    let status = row.ts_status();
+    let zone = tz::provider(data.zone());
+    let make = |pivot, title, value: String, missing: &str| PivotOption {
+        pivot,
+        title,
+        value,
+        outcome: pivot_filter(&row, pivot).map_err(|error| match error {
+            PivotError::NoTime => no_time_reason(status),
+            PivotError::NoValue => missing.to_string(),
+        }),
+    };
+    let text = |v: Option<&str>| v.unwrap_or_default().to_string();
+    let provider_event = match (row.provider(), row.event_code()) {
+        (Some(p), Some(e)) => format!("{p} \u{b7} {e}"),
+        _ => String::new(),
+    };
+    let window = pivot_filter(&row, Pivot::TimeWindow)
+        .ok()
+        .and_then(|f| f.time_range)
+        .and_then(|range| range_texts(range, zone))
+        .map(|(from, to)| window_text(&from, &to))
+        .unwrap_or_default();
+    Some([
+        make(
+            Pivot::SameComputer,
+            "Same computer",
+            text(row.host()),
+            "This event has no computer.",
+        ),
+        make(
+            Pivot::SameUser,
+            "Same user",
+            text(row.user()),
+            "This event has no user.",
+        ),
+        make(
+            Pivot::SameProviderAndEvent,
+            "Same provider and event ID",
+            provider_event,
+            "This event has no provider or no event ID.",
+        ),
+        make(Pivot::TimeWindow, "Within 5 minutes", window, ""),
+    ])
+}
+
+/// `2024-03-10 08:00:12 to 08:10:12`: the date once when both ends share it.
+fn window_text(from: &str, to: &str) -> String {
+    match (from.split_once(' '), to.split_once(' ')) {
+        (Some((a, _)), Some((b, clock))) if a == b => format!("{from} to {clock}"),
+        _ => format!("{from} to {to}"),
+    }
+}
+
+fn no_time_reason(status: TsStatus) -> String {
+    let why = match status {
+        TsStatus::Unknown => "unknown time",
+        TsStatus::OutOfRange => "out of range",
+        _ => "too close to the limit of the time range",
+    };
+    format!("This event has no usable time ({why}).")
+}
+
+/// The form after `pivot` with its `filter`: the fields the pivot names are replaced, every
+/// other control stays (design 4.5). `None` when the time cannot be written as text.
+pub fn applied(
+    form: &FilterForm,
+    pivot: Pivot,
+    filter: &Filter,
+    zone: ZoneMode,
+) -> Option<FilterForm> {
+    let mut next = form.clone();
+    match pivot {
+        Pivot::SameComputer => next.computers = filter.hosts.clone(),
+        Pivot::SameUser => next.users = filter.users.clone(),
+        Pivot::SameProviderAndEvent => {
+            next.providers = filter.providers.clone();
+            next.event_ids = filter
+                .event_codes
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        Pivot::TimeWindow => {
+            let (from, to) = range_texts(filter.time_range?, tz::provider(zone))?;
+            next.from = from;
+            next.to = to;
+        }
+    }
+    Some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::test_dataset;
+
+    const SEC: i64 = 1_000_000_000;
+
+    fn dataset() -> Dataset {
+        test_dataset(&[
+            (1_710_054_000 * SEC, TsStatus::Ok),
+            (0, TsStatus::Unknown),
+            (0, TsStatus::OutOfRange),
+        ])
+    }
+
+    #[test]
+    fn a_row_with_a_time_offers_four_pivots_with_their_values() {
+        let data = dataset();
+        let options = options(&data, 0).expect("row");
+        let values: Vec<_> = options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(
+            values,
+            [
+                "H",
+                "jdoe",
+                "P \u{b7} 4624",
+                "2024-03-10 06:55:00 to 07:05:00"
+            ]
+        );
+        assert!(options.iter().all(|o| o.outcome.is_ok()));
+    }
+
+    #[test]
+    fn a_row_without_a_usable_time_disables_only_the_time_pivot_and_says_why() {
+        let data = dataset();
+        let unknown = options(&data, 1).expect("row");
+        assert_eq!(
+            unknown[3].outcome,
+            Err("This event has no usable time (unknown time).".to_string())
+        );
+        assert!(unknown[..3].iter().all(|o| o.outcome.is_ok()));
+        let out = options(&data, 2).expect("row");
+        assert_eq!(
+            out[3].outcome,
+            Err("This event has no usable time (out of range).".to_string())
+        );
+        assert_eq!(unknown[3].value, "");
+    }
+
+    #[test]
+    fn a_row_outside_the_store_has_no_options() {
+        assert!(options(&dataset(), 99).is_none());
+    }
+
+    #[test]
+    fn a_pivot_replaces_only_the_fields_it_names() {
+        let form = FilterForm {
+            text: "logon".into(),
+            computers: vec!["OLD".into()],
+            users: vec!["keep".into()],
+            event_ids: "1".into(),
+            ..FilterForm::default()
+        };
+        let data = dataset();
+        let pick = |i: usize| {
+            let o = &options(&data, 0).expect("row")[i];
+            applied(
+                &form,
+                o.pivot,
+                o.outcome.as_ref().expect("ok"),
+                ZoneMode::Utc,
+            )
+            .expect("form")
+        };
+        let computer = pick(0);
+        assert_eq!(computer.computers, ["H"]);
+        assert_eq!((&computer.users, &computer.text), (&form.users, &form.text));
+        let user = pick(1);
+        assert_eq!(
+            (&user.users[..], &user.computers),
+            (&["jdoe".to_string()][..], &form.computers)
+        );
+        let event = pick(2);
+        assert_eq!(
+            (event.providers, event.event_ids.as_str()),
+            (vec!["P".to_string()], "4624")
+        );
+        let time = pick(3);
+        assert_eq!(
+            (time.from.as_str(), time.to.as_str()),
+            ("2024-03-10 06:55:00", "2024-03-10 07:05:00")
+        );
+        assert_eq!(time.computers, form.computers);
+    }
+}

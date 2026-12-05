@@ -5,20 +5,25 @@ use gpui_kit::{
     ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _,
     component::{
-        ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex, v_flex,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
 
 use crate::{
     assets::MONO_FAMILY,
+    data::Dataset,
+    groups::{self, Column},
     inspector::{
         Detail, Fields, MovedReason, Provenance, RawXml, expected_lines, locator_text, size_text,
     },
-    severity,
+    pivots, severity,
     shell::{Shell, Tab, group_thousands},
+    theme::{Palette, color},
 };
 
 pub const INSPECTOR_WIDTH: f32 = 380.0;
@@ -27,24 +32,32 @@ impl Shell {
     /// The right-hand pane: tabs, then the tab's content or the hint.
     pub(crate) fn inspector(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let muted = cx.theme().muted_foreground;
-        let body = match self.selected.zip(self.dataset.as_ref()) {
-            None => div()
-                .p(px(16.))
-                .text_color(muted)
-                .child("Select an event to see its details.")
-                .into_any_element(),
-            Some((id, data)) => match Detail::of(data, id) {
+        let body = if self.tab == Tab::Groups {
+            self.groups_view(cx)
+        } else {
+            match self.selected.zip(self.dataset.as_ref()) {
                 None => div()
                     .p(px(16.))
                     .text_color(muted)
-                    .child("This event is no longer in the store.")
+                    .child("Select an event to see its details.")
                     .into_any_element(),
-                Some(detail) => match self.tab {
-                    Tab::Fields => fields_view(&detail.fields, cx),
-                    Tab::Provenance => provenance_view(&detail.provenance, cx),
-                    Tab::RawXml => self.raw_view(&detail, cx),
+                Some((id, data)) => match Detail::of(data, id) {
+                    None => div()
+                        .p(px(16.))
+                        .text_color(muted)
+                        .child("This event is no longer in the store.")
+                        .into_any_element(),
+                    Some(detail) => match self.tab {
+                        Tab::Fields => v_flex()
+                            .child(fields_view(&detail.fields, cx))
+                            .child(self.pivots_view(data, id, cx))
+                            .into_any_element(),
+                        Tab::Provenance => provenance_view(&detail.provenance, cx),
+                        Tab::RawXml => self.raw_view(&detail, cx),
+                        Tab::Groups => div().into_any_element(),
+                    },
                 },
-            },
+            }
         };
         v_flex()
             .w(px(INSPECTOR_WIDTH))
@@ -60,6 +73,168 @@ impl Shell {
                     .flex_1()
                     .overflow_y_scroll()
                     .child(body),
+            )
+            .into_any_element()
+    }
+
+    /// "Find related" (design 5.5): one button per pivot; a pivot that cannot be built stays
+    /// visible and disabled with its reason in words.
+    fn pivots_view(&self, data: &Dataset, id: u32, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let rows = pivots::options(data, id)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(ix, option)| {
+                let label = if option.value.is_empty() {
+                    option.title.to_string()
+                } else {
+                    format!("{}: {}", option.title, option.value)
+                };
+                let button = Button::new(("pivot", ix)).ghost().small().label(label);
+                match option.outcome {
+                    Ok(filter) => {
+                        let pivot = option.pivot;
+                        v_flex().child(button.on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_pivot(pivot, &filter, window, cx)
+                        })))
+                    }
+                    Err(reason) => v_flex().child(button.disabled(true)).child(
+                        div()
+                            .px(px(8.))
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child(reason),
+                    ),
+                }
+            });
+        v_flex()
+            .px(px(12.))
+            .pb(px(12.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child("Find related"),
+            )
+            .children(rows)
+    }
+
+    /// The Groups tab (design 5.6).
+    fn groups_view(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let palette = Palette::for_mode(cx.theme().is_dark());
+        let chooser =
+            h_flex()
+                .flex_wrap()
+                .gap(px(4.))
+                .p(px(12.))
+                .children(Column::ALL.into_iter().map(|column| {
+                    Button::new(("group-column", column as usize))
+                        .ghost()
+                        .small()
+                        .label(column.name())
+                        .selected(self.group_column == column)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.set_group_column(column, window, cx)
+                        }))
+                }));
+        let empty = |text: &'static str| {
+            div()
+                .px(px(12.))
+                .text_color(muted)
+                .child(text)
+                .into_any_element()
+        };
+        let list = match (&self.dataset, &self.group_counts) {
+            (None, _) => empty("No events to group."),
+            (Some(data), _) if data.shown() == 0 => empty("No events to group."),
+            (Some(_), None) => empty("Counting\u{2026}"),
+            (Some(_), Some(counts)) => {
+                let form = self.filter_bar.read(cx).form().clone();
+                let largest = counts.groups.first().map_or(0, |(_, n)| *n);
+                let column = self.group_column;
+                let rows = counts
+                    .groups
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, (value, count))| {
+                        let in_filter = groups::in_filter(&form, column, value);
+                        let clicked = value.clone();
+                        let level = (column == Column::Level)
+                            .then(|| value.parse::<u8>().ok())
+                            .flatten();
+                        let label = match level {
+                            Some(l) => severity::marker(
+                                nenrin_core::model::Severity::from_evtx_level(Some(l)),
+                                cx,
+                            )
+                            .into_any_element(),
+                            None => div()
+                                .child(groups::row_label(column, value))
+                                .into_any_element(),
+                        };
+                        div()
+                            .id(("group-row", ix))
+                            .px(px(12.))
+                            .py(px(2.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(palette.group_row_hover)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.toggle_group(&clicked, window, cx)
+                            }))
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(h_flex().gap(px(6.)).child(label).when(
+                                        in_filter,
+                                        |this| {
+                                            this.child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(muted)
+                                                    .child("\u{2713} In filter"),
+                                            )
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_color(muted)
+                                            .child(group_thousands(*count as usize)),
+                                    ),
+                            )
+                            .child(
+                                div().h(px(4.)).w_full().child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui_kit::relative(groups::share(*count, largest)))
+                                        .bg(color(palette.group_bar)),
+                                ),
+                            )
+                    });
+                v_flex()
+                    .children(rows)
+                    .when_some(groups::other_line(counts.other), |this, line| {
+                        this.child(div().px(px(12.)).pt(px(8.)).text_color(muted).child(line))
+                    })
+                    .when_some(
+                        groups::without_value_line(counts.without_value),
+                        |this, line| {
+                            this.child(div().px(px(12.)).pt(px(4.)).text_color(muted).child(line))
+                        },
+                    )
+                    .into_any_element()
+            }
+        };
+        v_flex()
+            .child(chooser)
+            .child(
+                div()
+                    .when(self.group_busy, |this| {
+                        this.opacity(crate::theme::DIMMED_TABLE_OPACITY)
+                    })
+                    .child(list),
             )
             .into_any_element()
     }
@@ -81,6 +256,7 @@ impl Shell {
             .child(tab("tab-fields", "Fields", Tab::Fields))
             .child(tab("tab-provenance", "Provenance", Tab::Provenance))
             .child(tab("tab-raw", "Raw XML", Tab::RawXml))
+            .child(tab("tab-groups", "Groups", Tab::Groups))
     }
 
     fn raw_view(&self, detail: &Detail, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
@@ -203,8 +379,6 @@ impl Shell {
         }
     }
 }
-
-use gpui_kit::prelude::FluentBuilder as _;
 
 /// A muted name over its value, with a Copy button.
 fn field(name: &'static str, value: String, cx: &mut Context<Shell>) -> impl IntoElement {

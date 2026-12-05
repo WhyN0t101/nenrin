@@ -277,6 +277,17 @@ impl FilterBar {
         self.apply(next, false, cx);
     }
 
+    /// Replaces the whole form (a brush, a pivot or a group click) and runs the filter. The
+    /// controls show `next` at once, so nothing is applied that the user cannot see.
+    pub fn set_form(&mut self, next: FilterForm, window: &mut Window, cx: &mut Context<Self>) {
+        if next == self.form {
+            return;
+        }
+        self.reset_controls(&next, window, cx);
+        cx.emit(FilterBarEvent::Changed { debounce: false });
+        cx.notify();
+    }
+
     /// Removes every value.
     pub fn clear_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = FilterForm::default();
@@ -301,15 +312,22 @@ impl FilterBar {
             }
         }
         for (kind, picker) in self.pickers() {
-            let keep = match kind {
-                Kind::Level => next.levels.is_empty(),
-                Kind::Channel => next.channels.is_empty(),
-                Kind::Provider => next.providers.is_empty(),
-                Kind::Computer => next.computers.is_empty(),
-                _ => next.users.is_empty(),
+            let wanted: Vec<String> = match kind {
+                Kind::Level => next.levels.iter().map(u8::to_string).collect(),
+                Kind::Channel => next.channels.clone(),
+                Kind::Provider => next.providers.clone(),
+                Kind::Computer => next.computers.clone(),
+                _ => next.users.clone(),
             };
-            if keep && !picker.read(cx).selected_values().is_empty() {
+            if picker.read(cx).selected_values() == wanted {
+                continue;
+            }
+            if wanted.is_empty() {
                 picker.update(cx, |state, cx| state.clear_selection(cx));
+            } else {
+                picker.update(cx, |state, cx| {
+                    state.set_selected_values(&wanted, window, cx)
+                });
             }
         }
         // The pickers' change events read the form as it was; align it first.

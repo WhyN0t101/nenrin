@@ -27,15 +27,23 @@ use gpui_kit::{
 };
 use nenrin_core::{
     export::Format,
+    filter::Filter,
+    group::GroupCounts,
+    histogram::Histogram,
     load::{LoadError, Progress},
+    pivot::Pivot,
 };
 
 use crate::{
     data::Dataset,
     exporter::{self, ExportHandle},
     filterbar::{FilterBar, FilterBarEvent},
+    groups::{self, Column},
     inspector::RawXml,
     loader::{self, Finished, LoadHandle},
+    pivots,
+    strip::{self, ContextCache},
+    stripview::{Strip, StripEvent},
     table::{ROW_HEIGHT, Source, Timeline, TimelineDelegate, TimelineEvent},
     tracker::FilterTracker,
     tz::{self, ZoneMode},
@@ -63,6 +71,7 @@ pub enum Tab {
     Fields,
     Provenance,
     RawXml,
+    Groups,
 }
 
 /// The last export's result line, until dismissed.
@@ -103,6 +112,15 @@ pub struct Shell {
     loaded_at: Option<Instant>,
     /// Bumped on every filter request; a result for an older number is dropped.
     filter: FilterTracker,
+    pub(crate) strip: Entity<Strip>,
+    /// The strip's histogram for the filter without its time range, so a brush never rescans.
+    context: ContextCache,
+    histogram: Option<Arc<Histogram>>,
+    /// Groups tab: the column, its counts for the shown result, and which count is current.
+    pub(crate) group_column: Column,
+    pub(crate) group_counts: Option<GroupCounts>,
+    group_track: FilterTracker,
+    pub(crate) group_busy: bool,
     /// A filter is running and has taken longer than [`SLOW_FILTER`].
     last_filter_ms: Option<f64>,
     pub(crate) inspector_open: bool,
@@ -126,6 +144,10 @@ impl Shell {
             let FilterBarEvent::Changed { debounce } = event;
             this.request_filter(*debounce, window, cx);
         });
+        let strip = cx.new(Strip::new);
+        let on_strip = cx.subscribe_in(&strip, window, |this, _, event, window, cx| {
+            this.strip_event(event, window, cx);
+        });
         Self {
             body: Body::Empty,
             dataset: None,
@@ -140,6 +162,13 @@ impl Shell {
             zone: ZoneMode::Utc,
             loaded_at: None,
             filter: FilterTracker::default(),
+            strip,
+            context: ContextCache::default(),
+            histogram: None,
+            group_column: Column::Level,
+            group_counts: None,
+            group_track: FilterTracker::default(),
+            group_busy: false,
             last_filter_ms: None,
             inspector_open: true,
             tab: Tab::Fields,
@@ -147,7 +176,7 @@ impl Shell {
             raw: RawXml::Idle,
             chosen: None,
             raw_gen: 0,
-            _subscriptions: vec![on_bar],
+            _subscriptions: vec![on_bar, on_strip],
         }
     }
 
@@ -237,9 +266,12 @@ impl Shell {
                 this.select(*id, window, cx);
             },
         );
-        self._subscriptions.truncate(1);
+        self._subscriptions.truncate(2);
         self._subscriptions.push(follow);
         self.filter.reset();
+        self.context.reset();
+        self.histogram = None;
+        self.group_counts = None;
         self.last_filter_ms = None;
         self.selected = None;
         self.raw = RawXml::Idle;
@@ -253,6 +285,8 @@ impl Shell {
         self.dataset = Some(data);
         self.loaded_at = Some(Instant::now());
         self.issues_open = false;
+        // The strip needs its first histogram; the default result has none.
+        self.request_filter(false, window, cx);
     }
 
     /// Runs the filter now or after the typing debounce.
@@ -296,9 +330,10 @@ impl Shell {
         let started = Instant::now();
         let loaded = data.loaded.clone();
         let cancel = self.filter.cancel_flag();
+        let how = strip::plan(&self.context, &filter);
         let scan = cx.background_executor().spawn(async move {
-            let result = loaded.store.filter_cancellable(&filter, &cancel)?;
-            Some((filter, result))
+            let scanned = strip::scan(&loaded.store, &filter, how, &cancel)?;
+            Some((filter, scanned))
         });
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SLOW_FILTER).await;
@@ -310,15 +345,24 @@ impl Shell {
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             // `None`: a newer request stopped this scan; its own result is on the way.
-            let Some((filter, result)) = scan.await else {
+            let Some((filter, scanned)) = scan.await else {
                 return;
             };
-            let _ = this.update_in(cx, |shell, _, cx| {
-                if !shell.filter.finish(generation) {
+            let _ = this.update_in(cx, |shell, window, cx| {
+                let current = strip::accept(
+                    &mut shell.filter,
+                    &mut shell.context,
+                    generation,
+                    &filter,
+                    &scanned.histogram,
+                );
+                if !current {
                     return;
                 }
                 shell.last_filter_ms = Some(started.elapsed().as_secs_f64() * 1e3);
-                shell.show_result(data.with_result(filter, result), cx);
+                shell.histogram = Some(scanned.histogram);
+                shell.show_result(data.with_result(filter, scanned.result), cx);
+                shell.refresh_groups(window, cx);
             });
         })
         .detach();
@@ -328,6 +372,15 @@ impl Shell {
     fn show_result(&mut self, data: Dataset, cx: &mut Context<Self>) {
         let data = Arc::new(data);
         self.dataset = Some(data.clone());
+        self.strip.update(cx, |strip, cx| {
+            strip.set(
+                self.histogram.clone(),
+                data.filter().time_range,
+                data.zone(),
+                data.shown(),
+                cx,
+            );
+        });
         if let Body::Table(timeline) = &self.body {
             timeline.update(cx, |timeline, cx| {
                 timeline.set_source(Source::Data(data), cx)
@@ -345,6 +398,94 @@ impl Shell {
         if let Some(data) = self.dataset.clone() {
             self.show_result(data.with_zone(zone), cx);
         }
+        cx.notify();
+    }
+
+    /// A strip gesture sets or clears the From and To fields, in the displayed zone, and the
+    /// filter follows from them like from typing (design 4.4).
+    fn strip_event(&mut self, event: &StripEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let mut next = self.filter_bar.read(cx).form().clone();
+        match event {
+            StripEvent::Brushed(range) => {
+                let Some((from, to)) = strip::range_texts(*range, tz::provider(self.zone)) else {
+                    return;
+                };
+                (next.from, next.to) = (from, to);
+            }
+            StripEvent::Cleared => {
+                next.from.clear();
+                next.to.clear();
+            }
+        }
+        self.filter_bar
+            .update(cx, |bar, cx| bar.set_form(next, window, cx));
+    }
+
+    /// Inspector pivot: writes the core filter's fields into the filter bar.
+    pub(crate) fn apply_pivot(
+        &mut self,
+        pivot: Pivot,
+        filter: &Filter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let form = self.filter_bar.read(cx).form().clone();
+        let Some(next) = pivots::applied(&form, pivot, filter, self.zone) else {
+            return;
+        };
+        self.filter_bar
+            .update(cx, |bar, cx| bar.set_form(next, window, cx));
+    }
+
+    /// Groups tab: a click adds the value to its control, a second click removes it.
+    pub(crate) fn toggle_group(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let form = self.filter_bar.read(cx).form().clone();
+        let next = groups::toggled(&form, self.group_column, value);
+        self.filter_bar
+            .update(cx, |bar, cx| bar.set_form(next, window, cx));
+    }
+
+    pub(crate) fn set_group_column(
+        &mut self,
+        column: Column,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.group_column = column;
+        self.group_counts = None;
+        self.refresh_groups(window, cx);
+    }
+
+    /// Recounts the groups of the shown result off the UI thread; only while the tab is open.
+    /// An older count that arrives late is dropped by its generation.
+    pub(crate) fn refresh_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(data) = self.dataset.clone().filter(|_| self.tab == Tab::Groups) else {
+            return;
+        };
+        let generation = self.group_track.request();
+        self.group_busy = true;
+        let key = self.group_column.key();
+        let work = cx.background_executor().spawn(async move {
+            data.loaded
+                .store
+                .group_counts(data.result(), key, groups::LIMIT)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let counts = work.await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.group_track.finish(generation) {
+                    shell.group_counts = Some(counts);
+                    shell.group_busy = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -374,6 +515,9 @@ impl Shell {
         self.tab = tab;
         if tab == Tab::RawXml && self.raw == RawXml::Idle {
             self.load_raw(window, cx);
+        }
+        if tab == Tab::Groups {
+            self.refresh_groups(window, cx);
         }
         cx.notify();
     }
@@ -982,13 +1126,24 @@ impl Shell {
         let table = div()
             .relative()
             .flex_1()
-            .h_full()
-            .min_w_0()
+            .min_h_0()
+            .w_full()
             .when(self.filter.is_slow(), |this| {
                 this.opacity(crate::theme::DIMMED_TABLE_OPACITY)
             })
             .child(timeline)
             .when(no_rows, |this| this.child(self.empty_result(cx)));
+        let strip = div()
+            .when(self.filter.is_slow(), |this| {
+                this.opacity(crate::theme::DIMMED_TABLE_OPACITY)
+            })
+            .child(self.strip.clone());
+        let column = v_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .when(self.histogram.is_some(), |this| this.child(strip))
+            .child(table);
         v_flex()
             .size_full()
             .when(self.dataset.is_some(), |this| {
@@ -998,7 +1153,7 @@ impl Shell {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(table)
+                    .child(column)
                     .when(self.inspector_open && self.dataset.is_some(), |this| {
                         this.child(self.inspector(cx))
                     }),
