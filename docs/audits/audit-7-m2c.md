@@ -2,7 +2,7 @@
 
 Scope: `git diff 70969ae..5db40de` (`integrate/m2c`), judged against `docs/briefs/m2c-brief.md`, ADR-027, ADR-028, ADR-032, `docs/design/v0.1-ui.md` and `docs/09`. Read-only: no code changed, no window opened, nothing pushed. Agent reports were treated as claims.
 
-**Verdict: no blocker.** 0 blockers, 0 major, 11 minor (F1 to F11), 5 notes (N1 to N5).
+**Verdict: no blocker.** 0 blockers, 0 major, 11 minor (F1 to F11), 6 notes (N1 to N6).
 
 ## Checks run
 
@@ -31,6 +31,7 @@ Scope: `git diff 70969ae..5db40de` (`integrate/m2c`), judged against `docs/brief
 | N2 | note | `tz.rs` `to_wall_ns` | Saturates at `i64::MAX`, so a valid instant within a day of 2262-04-11 shows a clamped wall date in a zone east of UTC. Pinned by a test (`the_wall_shift_saturates_instead_of_wrapping`). Stored values are not touched; this is display only. | Accept, or show the UTC value there. |
 | N3 | note | `shell.rs` `toggle_zone` / `FilterBar::set_zone` | Every zone toggle emits `Changed` and rescans the store, even with no time filter set. Correct, wasteful. | Emit only when `from` or `to` is non-empty. |
 | N4 | note | `crates/app/Cargo.toml` | `chrono` is not named in the brief (the brief says "any new dependency" is out of scope and "if a tz database is needed, stop and ask"). Approval is recorded only in `docs/reports/m2c-app.md` ("orchestrator-approved"). AGENTS.md rule 7 asks for the orchestrator's approval and a body line; I could not see the commit body. | Orchestrator to confirm the approval is on record. |
+| N6 | note | `crates/app/src/form.rs` `a_huge_range_is_refused_before_it_allocates` | Not a defect in the shipped guard: with the guard intact the test passes. With my break (`if false {` in place of the cap check) the test expands `1-4000000000` and allocates without bound (the orchestrator saw it pass 5 GB and stopped it), so it fails by memory exhaustion, not by an assertion. The test proves the cap but is unsafe to run against a regression. | Test the cap on a small bound (for example a `max` parameter of 10 with `1-11`), or run `parse_event_ids` behind a size limit; do not rerun the broken variant unbounded (`ulimit -v 4000000`). |
 | N5 | note | `docs/reports/m2c-core.md` | The core agent says its check of the golden snapshot against the Windows definitions was "from memory". See item 2. | None. |
 
 Docs drift:
@@ -65,7 +66,7 @@ Docs drift:
    | 9 | `Drop for LoadHandle` emptied | `dropping_the_handle_cancels_the_running_load` |
    | 10 | rejection condition inverted | `a_file_that_is_not_evtx_is_rejected_so_the_view_stays` and `one_good_file_among_junk_still_loads` |
    | 11 | repeated hour: earlier to later | `a_repeated_hour_resolves_to_the_earlier_instant` and the Berlin twin |
-   | 12 | id range cap off | `a_huge_range_is_refused_before_it_allocates` (aborts) |
+   | 12 | id range cap off | `a_huge_range_is_refused_before_it_allocates` (fails only by unbounded allocation, N6) |
    | 13 | zone shift removed from the Time cell | `the_time_cell_is_shifted_by_the_zone_offset_and_unknown_stays_unknown` |
    | 14 | dark control line reverted | `control_lines_pass_3_on_raised_hover_and_selected` |
 
