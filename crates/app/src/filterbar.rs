@@ -262,7 +262,10 @@ impl FilterBar {
         for (input, text) in [(&self.from, from), (&self.to, to)] {
             input.update(cx, |state, cx| state.set_placeholder(text, window, cx));
         }
-        cx.emit(FilterBarEvent::Changed { debounce: false });
+        // Without a time range the zone changes nothing the scan selects (N3).
+        if self.form.has_time_range() {
+            cx.emit(FilterBarEvent::Changed { debounce: false });
+        }
         cx.notify();
     }
 

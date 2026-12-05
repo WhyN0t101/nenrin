@@ -12,7 +12,8 @@ use std::{
 };
 
 use nenrin_core::{
-    load::{LoadError, Loaded, Progress, load_evtx},
+    host::{HostConfig, ParserMode},
+    load::{LoadError, Loaded, Progress, load_evtx_with},
     model::SourceStatus,
 };
 
@@ -93,10 +94,38 @@ fn rejection(loaded: &Loaded, paths: &[PathBuf]) -> Option<String> {
     Some(format!("{name} is not a readable EVTX file{detail}"))
 }
 
-/// Starts a load of `paths` on a background thread.
+/// Where the parser worker is. In unit tests the running program is a test binary somewhere
+/// under the target folder, so the worker is looked for in every folder above it, where Cargo
+/// puts `nenrin-parser` (build it first: `cargo build -p nenrin-parser`).
+pub fn host_config() -> HostConfig {
+    #[cfg(not(test))]
+    return HostConfig::default();
+    #[cfg(test)]
+    {
+        let name = format!("nenrin-parser{}", std::env::consts::EXE_SUFFIX);
+        let worker = std::env::current_exe().ok().and_then(|exe| {
+            exe.ancestors()
+                .skip(1)
+                .map(|dir| dir.join(&name))
+                .find(|candidate| candidate.is_file())
+        });
+        HostConfig {
+            worker_path: worker,
+            ..HostConfig::default()
+        }
+    }
+}
+
+/// Starts a load of `paths` on a background thread. The app never parses evidence in its own
+/// process: every file goes through the worker (ADR-009).
 pub fn spawn(paths: Vec<PathBuf>) -> LoadHandle {
-    spawn_with(paths, |paths, cancel, progress| {
-        load_evtx(paths, cancel, progress)
+    spawn_using(paths, host_config())
+}
+
+/// [`spawn`] with an explicit worker setup.
+fn spawn_using(paths: Vec<PathBuf>, config: HostConfig) -> LoadHandle {
+    spawn_with(paths, move |paths, cancel, progress| {
+        load_evtx_with(paths, cancel, progress, ParserMode::Worker, &config)
     })
 }
 
@@ -209,6 +238,25 @@ mod tests {
         ]));
         let _ = std::fs::remove_file(&junk);
         assert!(matches!(outcome, Finished::Loaded(_)), "{outcome:?}");
+    }
+
+    #[test]
+    fn a_worker_that_cannot_start_leaves_a_partial_source_with_its_issue_in_words() {
+        // Brief B1: a lost worker is a partial source, not a dead window or a failed load.
+        let config = HostConfig {
+            worker_path: Some(PathBuf::from("/nonexistent/nenrin-parser")),
+            ..HostConfig::default()
+        };
+        let data = loaded(wait(&spawn_using(
+            vec![fixture("new-user-security.evtx")],
+            config,
+        )));
+        assert_eq!(data.partial_sources(), 1);
+        let issue = &data.loaded.issues.first().expect("one counted issue").issue;
+        assert_eq!(
+            issue.code.to_string(),
+            "the parser program was not found or could not be started; the source was not read"
+        );
     }
 
     #[test]

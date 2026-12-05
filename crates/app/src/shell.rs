@@ -37,7 +37,10 @@ use crate::{
     tz::{self, ZoneMode},
 };
 
-actions!(nenrin, [OpenFiles, ToggleZone, ToggleInspector]);
+actions!(
+    nenrin,
+    [OpenFiles, ToggleZone, ToggleInspector, ToggleTheme]
+);
 
 /// Typing waits this long before the filter runs (plan 4.2).
 const TEXT_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -267,9 +270,10 @@ impl Shell {
             .update(cx, |bar, cx| bar.set_errors(Default::default(), cx));
         let started = Instant::now();
         let loaded = data.loaded.clone();
-        let scan = cx
-            .background_executor()
-            .spawn(async move { loaded.store.filter(&filter) });
+        let scan = cx.background_executor().spawn(async move {
+            let result = loaded.store.filter(&filter);
+            (filter, result)
+        });
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SLOW_FILTER).await;
             let _ = this.update(cx, |shell, cx| {
@@ -279,13 +283,13 @@ impl Shell {
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
-            let result = scan.await;
+            let (filter, result) = scan.await;
             let _ = this.update_in(cx, |shell, _, cx| {
                 if !shell.filter.finish(generation) {
                     return;
                 }
                 shell.last_filter_ms = Some(started.elapsed().as_secs_f64() * 1e3);
-                shell.show_result(data.with_result(result), cx);
+                shell.show_result(data.with_result(filter, result), cx);
             });
         })
         .detach();
@@ -370,39 +374,11 @@ impl Shell {
         cx.notify();
     }
 
-    /// Checks `path` against the recorded size and SHA-256 off the UI thread; only a match is
-    /// used for Raw XML (plan 5.4).
+    /// Uses `path` for Raw XML; the worker checks size and SHA-256 on the file it reads, so a
+    /// file that is not the recorded source is refused before any XML is shown (plan 5.4).
     pub(crate) fn use_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(data), Some(id)) = (self.dataset.clone(), self.selected) else {
-            return;
-        };
-        self.raw_gen += 1;
-        let generation = self.raw_gen;
-        self.raw = RawXml::Loading;
-        let checked = path.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { crate::rawxml::verify_chosen(&data, id, &checked) });
-        cx.spawn_in(window, async move |this, cx| {
-            let verdict = work.await;
-            let _ = this.update_in(cx, |shell, window, cx| {
-                if shell.raw_gen != generation {
-                    return;
-                }
-                match verdict {
-                    Ok(()) => {
-                        shell.chosen = Some(path);
-                        shell.load_raw(window, cx);
-                    }
-                    Err(message) => {
-                        shell.raw = RawXml::WrongFile { message };
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-        cx.notify();
+        self.chosen = Some(path);
+        self.load_raw(window, cx);
     }
 
     /// "Choose file...": a read-only picker for one file.
@@ -576,7 +552,7 @@ impl Shell {
             };
             h_flex()
                 .gap(px(12.))
-                .child(div().w(px(150.)).child(format!("{:?}", issue.code)))
+                .child(div().w(px(430.)).child(issue.code.to_string()))
                 .child(
                     div()
                         .w(px(80.))
@@ -669,9 +645,14 @@ impl Shell {
                         })),
                 );
         }
-        let (shown, total, issues) = match (&self.dataset, &self.body) {
-            (Some(data), _) => (data.shown(), data.total(), data.issue_total()),
-            (None, Body::Table(_)) => (crate::rows::ROW_COUNT, crate::rows::ROW_COUNT, 0),
+        let (shown, total, issues, partial) = match (&self.dataset, &self.body) {
+            (Some(data), _) => (
+                data.shown(),
+                data.total(),
+                data.issue_total(),
+                data.partial_sources(),
+            ),
+            (None, Body::Table(_)) => (crate::rows::ROW_COUNT, crate::rows::ROW_COUNT, 0, 0),
             (None, Body::Empty) => {
                 return bar.left(format!(
                     "No file open \u{b7} memory {} \u{b7} UTC",
@@ -685,9 +666,10 @@ impl Shell {
             (false, None) => String::new(),
         };
         let bar = bar.left(format!(
-            "{} of {}{filter_note} \u{b7} memory {} \u{b7} {}",
+            "{} of {}{filter_note}{} \u{b7} memory {} \u{b7} {}",
             group_thousands(shown),
             group_thousands(total),
+            partial_note(partial),
             memory_text(),
             self.zone.label(),
         ));
@@ -718,6 +700,15 @@ pub fn group_thousands(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// ` · 1 partial source`, or nothing when every source loaded completely.
+pub fn partial_note(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => " \u{b7} 1 partial source".to_string(),
+        n => format!(" \u{b7} {n} partial sources"),
+    }
 }
 
 /// `1 issue`, `17 issues`.
@@ -776,6 +767,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenFiles, window, cx| this.prompt_open(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleZone, window, cx| this.toggle_zone(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_inspector(cx)))
+            .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| crate::theme::toggle(cx)))
             .child(self.title_bar(cx))
             .child(
                 div()
@@ -874,7 +866,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_bytes, group_thousands, issue_label};
+    use super::{format_bytes, group_thousands, issue_label, partial_note};
 
     #[test]
     fn thousands_are_grouped() {
@@ -887,6 +879,9 @@ mod tests {
     #[test]
     fn one_issue_is_singular() {
         assert_eq!(issue_label(0), "0 issues");
+        assert_eq!(partial_note(0), "");
+        assert_eq!(partial_note(1), " \u{b7} 1 partial source");
+        assert_eq!(partial_note(3), " \u{b7} 3 partial sources");
         assert_eq!(issue_label(1), "1 issue");
         assert_eq!(issue_label(2), "2 issues");
         assert_eq!(issue_label(1200), "1,200 issues");

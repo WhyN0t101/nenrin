@@ -88,6 +88,12 @@ impl FilterForm {
         *self == Self::default()
     }
 
+    /// True when a From or To value is typed: only then does the zone change what the filter
+    /// selects, so only then must a zone switch rescan (N3, audit 7).
+    pub fn has_time_range(&self) -> bool {
+        !self.from.trim().is_empty() || !self.to.trim().is_empty()
+    }
+
     /// Converts the form to a core filter, reading the time fields in `zone`.
     /// A wrong field is reported and the filter is not built.
     pub fn to_filter(&self, zone: &dyn OffsetProvider) -> Result<Filter, FormErrors> {
@@ -205,6 +211,26 @@ pub fn level_word(level: u8) -> &'static str {
 mod tests {
     use super::*;
     use crate::tz::Utc;
+
+    #[test]
+    fn only_a_typed_from_or_to_makes_the_zone_matter() {
+        assert!(!FilterForm::default().has_time_range());
+        let blanks = FilterForm {
+            from: "  ".into(),
+            event_ids: "4624".into(),
+            ..FilterForm::default()
+        };
+        assert!(!blanks.has_time_range());
+        let from = FilterForm {
+            from: "2024-01-01".into(),
+            ..FilterForm::default()
+        };
+        let to = FilterForm {
+            to: "2024-01-02".into(),
+            ..FilterForm::default()
+        };
+        assert!(from.has_time_range() && to.has_time_range());
+    }
 
     #[test]
     fn event_ids_accept_lists_ranges_and_mixed_separators() {

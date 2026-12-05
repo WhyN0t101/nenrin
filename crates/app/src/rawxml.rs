@@ -4,18 +4,21 @@
 use std::path::Path;
 
 use nenrin_core::{
-    hash::Fingerprint,
+    host::ParserMode,
+    ipc::SourceCheck,
     model::Locator,
-    raw_xml::{self, RawXmlError, VerifyError},
+    raw_xml::{self, RawXmlError},
 };
 
 use crate::{
     data::Dataset,
     inspector::{MovedReason, RawXml, rendered_note},
+    loader,
 };
 
-/// XML of store row `id`, re-read from its source file, or from `chosen` when the user picked
-/// another copy (checked by [`verify_chosen`] first).
+/// XML of store row `id`, re-read by the worker from its source file, or from `chosen` when the
+/// user picked another copy. The original is checked by size and mtime; a chosen file by size
+/// and SHA-256 on the handle that is read, so it cannot change between check and read (F6).
 pub fn load(data: &Dataset, id: u32, chosen: Option<&Path>) -> RawXml {
     let Some(view) = data.loaded.store.row(id) else {
         return RawXml::Failed("this row is not in the store".into());
@@ -30,23 +33,41 @@ pub fn load(data: &Dataset, id: u32, chosen: Option<&Path>) -> RawXml {
         event_record_id: view.event_record_id(),
     };
     let path = chosen.unwrap_or(expected);
-    let recorded = adopt_mtime(recorded, chosen);
-    match raw_xml::raw_xml(path, &locator, &recorded) {
-        Ok(xml) => RawXml::Ready {
-            xml,
-            note: rendered_note(locator.chunk_index, locator.event_record_id),
-        },
+    let check = if chosen.is_some() {
+        SourceCheck::Sha256
+    } else {
+        SourceCheck::SizeAndMtime
+    };
+    let result = raw_xml::raw_xml_with(
+        ParserMode::Worker,
+        &loader::host_config(),
+        path,
+        &locator,
+        recorded,
+        check,
+    );
+    match result {
+        Ok(xml) => {
+            let event_record_id = xml_event_record_id(&xml);
+            RawXml::Ready {
+                note: rendered_note(
+                    locator.chunk_index,
+                    locator.event_record_id,
+                    event_record_id,
+                ),
+                xml,
+            }
+        }
         Err(error) => map_error(error, expected),
     }
 }
 
-/// A verified copy has its own mtime, so the recorded one is replaced by the copy's.
-fn adopt_mtime(recorded: &Fingerprint, chosen: Option<&Path>) -> Fingerprint {
-    let mut recorded = recorded.clone();
-    if let Some(path) = chosen {
-        recorded.mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    }
-    recorded
+/// The `<EventRecordID>` of the record's own XML, which can differ from the record number in
+/// the chunk that the locator holds.
+pub fn xml_event_record_id(xml: &str) -> Option<u64> {
+    const OPEN: &str = "<EventRecordID>";
+    let rest = &xml[xml.find(OPEN)? + OPEN.len()..];
+    rest[..rest.find('<')?].trim().parse().ok()
 }
 
 fn map_error(error: RawXmlError, expected: &Path) -> RawXml {
@@ -59,28 +80,19 @@ fn map_error(error: RawXmlError, expected: &Path) -> RawXml {
         RawXmlError::SizeChanged { .. } | RawXmlError::MtimeChanged { .. } => {
             moved(MovedReason::Changed)
         }
+        RawXmlError::SizeDiffers { .. } => RawXml::WrongFile {
+            message: "This file has a different size. Raw XML will not be shown from it.".into(),
+        },
+        RawXmlError::Sha256Differs => RawXml::WrongFile {
+            message: "This file has a different SHA-256. Raw XML will not be shown from it.".into(),
+        },
+        RawXmlError::ChangedWhileReading => RawXml::WrongFile {
+            message:
+                "This file changed while it was being read. Raw XML will not be shown from it."
+                    .into(),
+        },
         other => RawXml::Failed(other.to_string()),
     }
-}
-
-/// Compares a chosen file with the recorded size, then SHA-256, before any XML is read.
-/// `Ok` means the file may be used; `Err` is the sentence for the user.
-pub fn verify_chosen(data: &Dataset, id: u32, path: &Path) -> Result<(), String> {
-    let recorded = data
-        .loaded
-        .store
-        .row(id)
-        .and_then(|view| data.loaded.fingerprints.get(usize::from(view.source_ix())))
-        .ok_or("no record of the source file for this row")?;
-    raw_xml::verify_source_file(path, recorded).map_err(|error| match error {
-        VerifyError::SizeDiffers { .. } => {
-            "This file has a different size. Raw XML will not be shown from it.".to_string()
-        }
-        VerifyError::Sha256Differs => {
-            "This file has a different SHA-256. Raw XML will not be shown from it.".to_string()
-        }
-        VerifyError::Hash(error) => format!("Cannot read this file: {error}"),
-    })
 }
 
 #[cfg(test)]
@@ -118,7 +130,13 @@ mod tests {
         match load(&data, id, None) {
             RawXml::Ready { xml, note } => {
                 assert!(xml.contains("<Event"), "{xml}");
-                assert_eq!(note, rendered_note(chunk, record));
+                // Window run: the fixture's first record is chunk record 1, EventRecordID 111.
+                assert!(xml.contains("<EventRecordID>111</EventRecordID>"), "{xml}");
+                assert_eq!(note, rendered_note(chunk, record, Some(111)));
+                assert_eq!(
+                    note,
+                    "Rendered from chunk 0, chunk record 1 \u{b7} EventRecordID 111"
+                );
             }
             other => panic!("expected XML, got {other:?}"),
         }
@@ -153,14 +171,64 @@ mod tests {
     }
 
     #[test]
-    fn a_different_file_is_refused_in_words_before_any_xml_is_read() {
-        // Spec plan 5.4: the sentence names the SHA-256 difference. Another fixture has
-        // another size, so the size check answers first.
+    fn a_different_file_is_refused_in_words_before_any_xml_is_shown() {
+        // Spec plan 5.4: the sentence names the difference. Another fixture has another size.
         let data = load_fixture("new-user-security.evtx");
         let other = fixture("Application_no_crc32.evtx");
-        let message = verify_chosen(&data, 0, &other).expect_err("different file");
-        assert!(message.contains("different"), "{message}");
-        assert!(verify_chosen(&data, 0, &fixture("new-user-security.evtx")).is_ok());
+        match load(&data, 0, Some(&other)) {
+            RawXml::WrongFile { message } => {
+                assert!(message.contains("different"), "{message}");
+                assert!(message.contains("Raw XML will not be shown"), "{message}")
+            }
+            other => panic!("expected the wrong-file state, got {other:?}"),
+        }
+        assert!(matches!(
+            load(&data, 0, Some(&fixture("new-user-security.evtx"))),
+            RawXml::Ready { .. }
+        ));
+    }
+
+    #[test]
+    fn a_copy_of_the_same_size_with_another_byte_is_refused_by_sha256() {
+        let data = load_fixture("new-user-security.evtx");
+        let mut bytes = std::fs::read(fixture("new-user-security.evtx")).expect("fixture");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        let copy = std::env::temp_dir().join(format!("nenrin-r1-flip-{}.evtx", std::process::id()));
+        std::fs::write(&copy, bytes).expect("copy");
+        let outcome = load(&data, 0, Some(&copy));
+        let _ = std::fs::remove_file(&copy);
+        match outcome {
+            RawXml::WrongFile { message } => assert!(message.contains("SHA-256"), "{message}"),
+            other => panic!("expected the wrong-file state, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verifying_a_missing_original_stays_in_the_moved_state_with_the_expected_path() {
+        // Window run: "Verify hash" on a missing file dropped path, size and SHA-256.
+        let mut data = load_fixture("new-user-security.evtx");
+        let gone = std::env::temp_dir().join("nenrin-gone-verify.evtx");
+        std::sync::Arc::get_mut(&mut data).expect("unshared").paths = vec![gone.clone()];
+        match load(&data, 0, Some(&gone)) {
+            RawXml::SourceMoved { reason, expected } => {
+                assert_eq!(reason, MovedReason::Missing);
+                assert_eq!(expected, gone);
+            }
+            other => panic!("expected the moved state, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_xml_event_record_id_is_read_from_the_record_not_the_locator() {
+        let xml = "<Event><System><EventRecordID>111</EventRecordID></System></Event>";
+        assert_eq!(xml_event_record_id(xml), Some(111));
+        assert_eq!(xml_event_record_id("<Event/>"), None);
+        assert_eq!(xml_event_record_id("<EventRecordID>12"), None);
+        assert_eq!(
+            xml_event_record_id("<EventRecordID>x</EventRecordID>"),
+            None
+        );
     }
 
     #[test]

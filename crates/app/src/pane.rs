@@ -14,9 +14,11 @@ use gpui_kit::{
 
 use crate::{
     assets::MONO_FAMILY,
-    inspector::{Detail, Fields, MovedReason, Provenance, RawXml},
+    inspector::{
+        Detail, Fields, MovedReason, Provenance, RawXml, expected_lines, locator_text, size_text,
+    },
     severity,
-    shell::{Shell, Tab, format_bytes, group_thousands},
+    shell::{Shell, Tab, group_thousands},
 };
 
 pub const INSPECTOR_WIDTH: f32 = 380.0;
@@ -137,21 +139,12 @@ impl Shell {
                             "The file at this path differs in size or modified time from the one read at ingest."
                         }
                     }))
-                    .child(
+                    .children(expected_lines(expected, recorded).into_iter().map(|line| {
                         div()
                             .font_family(MONO_FAMILY)
                             .text_size(px(12.))
-                            .child(format!("Expected: {}", expected.display())),
-                    )
-                    .when_some(recorded, |this, r| {
-                        this.child(div().font_family(MONO_FAMILY).text_size(px(12.)).child(
-                            format!(
-                                "Size {} bytes \u{b7} SHA-256 {}",
-                                group_thousands(r.size as usize),
-                                r.sha256
-                            ),
-                        ))
-                    })
+                            .child(line)
+                    }))
                     .child(
                         h_flex()
                             .gap(px(8.))
@@ -181,6 +174,18 @@ impl Shell {
                 .p(px(16.))
                 .gap(px(8.))
                 .child(div().text_color(cx.theme().danger).child(message.clone()))
+                .when_some(detail.provenance.path.as_deref(), |this, path| {
+                    this.children(
+                        expected_lines(path, detail.provenance.recorded.as_ref())
+                            .into_iter()
+                            .map(|line| {
+                                div()
+                                    .font_family(MONO_FAMILY)
+                                    .text_size(px(12.))
+                                    .child(line)
+                            }),
+                    )
+                })
                 .child(
                     Button::new("raw-choose-again")
                         .small()
@@ -298,25 +303,13 @@ fn provenance_view(p: &Provenance, cx: &mut Context<Shell>) -> gpui_kit::AnyElem
         .child(field("Source index", p.source_ix.to_string(), cx))
         .child(field(
             "Locator",
-            format!(
-                "chunk {}, record {}",
-                p.chunk_index,
-                group_thousands(p.event_record_id as usize)
-            ),
+            locator_text(p.chunk_index, p.event_record_id),
             cx,
         ))
         .child(field("Row", group_thousands(p.row_id as usize), cx));
     if let Some(r) = &p.recorded {
         column = column
-            .child(field(
-                "Size",
-                format!(
-                    "{} bytes ({})",
-                    group_thousands(r.size as usize),
-                    format_bytes(r.size)
-                ),
-                cx,
-            ))
+            .child(field("Size", size_text(r.size), cx))
             .child(field(
                 "Modified (UTC)",
                 r.mtime.clone().unwrap_or_default(),

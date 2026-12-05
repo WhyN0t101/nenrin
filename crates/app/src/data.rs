@@ -1,12 +1,18 @@
 //! A loaded set of EVTX files as the table sees it: the core store, its full-result order,
 //! and the text of one row. The synthetic rows of the spike stay in `rows.rs`.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use nenrin_core::{
     filter::{Filter, FilterResult, SortDir},
     load::Loaded,
-    model::Severity,
+    model::{Severity, SourceStatus},
     store::RowView,
     time::{NS_PER_TICK, TsStatus},
 };
@@ -30,7 +36,12 @@ pub struct Dataset {
     pub loaded: Arc<Loaded>,
     pub paths: Vec<PathBuf>,
     result: Arc<FilterResult>,
+    /// The filter that made `result`; export and its manifest repeat it exactly.
+    filter: Filter,
     zone: ZoneMode,
+    /// True for newest first. The table owns the order and writes it here when it flips, so
+    /// the dataset stays shared and the view can be reproduced from it alone.
+    descending: AtomicBool,
 }
 
 impl std::fmt::Debug for Dataset {
@@ -50,18 +61,50 @@ impl Dataset {
             loaded: Arc::new(loaded),
             paths,
             result,
+            filter: Filter::default(),
             zone: ZoneMode::Utc,
+            descending: AtomicBool::new(false),
         }
     }
 
-    /// The same store under another filter result.
-    pub fn with_result(&self, result: FilterResult) -> Self {
+    /// The same store under another filter and the result it produced.
+    pub fn with_result(&self, filter: Filter, result: FilterResult) -> Self {
         Self {
             loaded: self.loaded.clone(),
             paths: self.paths.clone(),
             result: Arc::new(result),
+            filter,
             zone: self.zone,
+            descending: AtomicBool::new(self.descending.load(Ordering::Relaxed)),
         }
+    }
+
+    /// The filter whose result is shown.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the export action (R1 item 3)")
+    )]
+    pub fn filter(&self) -> &Filter {
+        &self.filter
+    }
+
+    /// The display order of the Time column.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the export action (R1 item 3)")
+    )]
+    pub fn sort(&self) -> SortDir {
+        if self.descending.load(Ordering::Relaxed) {
+            SortDir::Desc
+        } else {
+            SortDir::Asc
+        }
+    }
+
+    /// Records the display order the table now shows.
+    pub fn set_sort(&self, dir: SortDir) {
+        self.descending
+            .store(dir == SortDir::Desc, Ordering::Relaxed);
     }
 
     /// The same store and result with times shown in `zone`.
@@ -70,7 +113,9 @@ impl Dataset {
             loaded: self.loaded.clone(),
             paths: self.paths.clone(),
             result: self.result.clone(),
+            filter: self.filter.clone(),
             zone,
+            descending: AtomicBool::new(self.descending.load(Ordering::Relaxed)),
         }
     }
 
@@ -103,6 +148,15 @@ impl Dataset {
     pub fn row(&self, id: u32) -> Option<Row> {
         let view = self.loaded.store.row(id)?;
         Some(row_text(&view, tz::provider(self.zone)))
+    }
+
+    /// Sources that did not load completely: damaged files and lost parser processes.
+    pub fn partial_sources(&self) -> usize {
+        self.loaded
+            .reports
+            .iter()
+            .filter(|report| matches!(report.status, SourceStatus::Partial | SourceStatus::Failed))
+            .count()
     }
 
     /// Issues counted by the parser (exact), not the capped stored list.
@@ -216,6 +270,38 @@ pub fn test_dataset_at_level(rows: &[(i64, nenrin_core::time::TsStatus)], level:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dataset_keeps_the_filter_and_sort_of_the_view_through_every_rebuild() {
+        let data = test_dataset(&[(100, TsStatus::Ok), (200, TsStatus::Ok)]);
+        assert_eq!(data.filter(), &Filter::default());
+        assert_eq!(data.sort(), SortDir::Asc);
+        let filter = Filter {
+            event_codes: vec![4624],
+            time_range: Some((150, 250)),
+            ..Filter::default()
+        };
+        let result = data.loaded.store.filter(&filter);
+        let filtered = data.with_result(filter.clone(), result);
+        filtered.set_sort(SortDir::Desc);
+        assert_eq!(filtered.filter(), &filter);
+        let zoned = filtered.with_zone(ZoneMode::Local);
+        assert_eq!((zoned.filter(), zoned.sort()), (&filter, SortDir::Desc));
+        let refiltered = zoned.with_result(
+            Filter::default(),
+            zoned.loaded.store.filter(&Filter::default()),
+        );
+        assert_eq!(
+            refiltered.sort(),
+            SortDir::Desc,
+            "a new filter keeps the order"
+        );
+        assert_eq!(
+            data.sort(),
+            SortDir::Asc,
+            "the older dataset is not touched"
+        );
+    }
 
     #[test]
     fn row_cells_show_the_store_fields_the_examiner_expects() {

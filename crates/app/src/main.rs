@@ -126,6 +126,7 @@ fn main() -> ExitCode {
             cx.bind_keys([
                 KeyBinding::new("ctrl-o", shell::OpenFiles, None),
                 KeyBinding::new("ctrl-shift-t", shell::ToggleZone, None),
+                KeyBinding::new("ctrl-shift-l", shell::ToggleTheme, None),
                 KeyBinding::new("f10", shell::ToggleInspector, None),
             ]);
             cx.on_window_closed(|cx, _| {

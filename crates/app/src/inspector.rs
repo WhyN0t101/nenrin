@@ -227,18 +227,56 @@ impl MovedReason {
     }
 }
 
+/// The lines that name the file Raw XML expects: its path, then size and SHA-256 recorded at
+/// ingest. Shown by every Raw XML state that asks the user to pick or verify a file.
+pub fn expected_lines(expected: &Path, recorded: Option<&Recorded>) -> Vec<String> {
+    let mut lines = vec![format!("Expected: {}", expected.display())];
+    if let Some(r) = recorded {
+        lines.push(format!(
+            "Size {} bytes \u{b7} SHA-256 {}",
+            crate::shell::group_thousands(r.size as usize),
+            r.sha256
+        ));
+    }
+    lines
+}
+
 /// Whether choosing another row must start the Raw XML read: the tab is already showing and a
 /// row is selected. Without it the tab keeps waiting for a load nobody started.
 pub fn raw_load_on_select(raw_tab_open: bool, selected: Option<u32>) -> bool {
     raw_tab_open && selected.is_some()
 }
 
-/// `Rendered from chunk 12, record 48,217`.
-pub fn rendered_note(chunk_index: u32, record_id: u64) -> String {
+/// `chunk 12, chunk record 48,217`. The number is the record's place in its chunk (the
+/// locator), which the XML's own `<EventRecordID>` can differ from, so the word says which.
+pub fn locator_text(chunk_index: u32, chunk_record: u64) -> String {
     format!(
-        "Rendered from chunk {chunk_index}, record {}",
-        crate::shell::group_thousands(record_id as usize)
+        "chunk {chunk_index}, chunk record {}",
+        crate::shell::group_thousands(chunk_record as usize)
     )
+}
+
+/// `Rendered from chunk 12, chunk record 48,217 \u{b7} EventRecordID 90,001`; the second part
+/// only when the XML held one.
+pub fn rendered_note(chunk_index: u32, chunk_record: u64, xml_record_id: Option<u64>) -> String {
+    let mut note = format!("Rendered from {}", locator_text(chunk_index, chunk_record));
+    if let Some(id) = xml_record_id {
+        note.push_str(&format!(
+            " \u{b7} EventRecordID {}",
+            crate::shell::group_thousands(id as usize)
+        ));
+    }
+    note
+}
+
+/// `69,632 bytes`, or `1,234,567 bytes (1 MB)` from a megabyte up: below that the rounded
+/// figure would read `0 MB`.
+pub fn size_text(size: u64) -> String {
+    let exact = format!("{} bytes", crate::shell::group_thousands(size as usize));
+    if size < 1_000_000 {
+        return exact;
+    }
+    format!("{exact} ({})", crate::shell::format_bytes(size))
 }
 
 /// The directory-free name of a path, for short labels.
@@ -351,10 +389,39 @@ mod tests {
     }
 
     #[test]
-    fn the_rendered_note_groups_thousands() {
+    fn the_rendered_note_names_the_chunk_record_and_the_xml_event_record_id() {
         assert_eq!(
-            rendered_note(12, 48_217),
-            "Rendered from chunk 12, record 48,217"
+            rendered_note(12, 48_217, None),
+            "Rendered from chunk 12, chunk record 48,217"
         );
+        // Fixture new-user-security.evtx: chunk record 1 holds EventRecordID 111 (window run).
+        assert_eq!(
+            rendered_note(0, 1, Some(111)),
+            "Rendered from chunk 0, chunk record 1 \u{b7} EventRecordID 111"
+        );
+    }
+
+    #[test]
+    fn small_files_show_exact_bytes_without_a_zero_mb_suffix() {
+        assert_eq!(size_text(69_632), "69,632 bytes");
+        assert_eq!(size_text(999_999), "999,999 bytes");
+        assert_eq!(size_text(1_234_567), "1,234,567 bytes (1 MB)");
+    }
+
+    #[test]
+    fn the_source_lines_keep_the_expected_path_size_and_hash() {
+        // Window run: after "Verify hash" on a missing file the pane lost all three.
+        let recorded = Recorded {
+            size: 69_632,
+            mtime: None,
+            sha256: "ab".repeat(32),
+        };
+        let lines = expected_lines(Path::new("/evidence/a.evtx"), Some(&recorded));
+        assert_eq!(lines[0], "Expected: /evidence/a.evtx");
+        assert_eq!(
+            lines[1],
+            format!("Size 69,632 bytes \u{b7} SHA-256 {}", "ab".repeat(32))
+        );
+        assert_eq!(expected_lines(Path::new("/x"), None).len(), 1);
     }
 }

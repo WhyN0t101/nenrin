@@ -1,5 +1,5 @@
 //! The timeline table (UI plan section 3): 24 px rows, 13 px text, explicit line height,
-//! zero vertical padding, single-row selection with an amber bar, Time sort, tooltips.
+//! zero vertical padding, single-row selection with a bar, Time sort, tooltips.
 //! Rows come from a loaded store (slice U2) or, for `--synthetic` and `--bench`, from the
 //! synthetic generator.
 
@@ -13,6 +13,7 @@ use gpui_kit::{
     component::{
         Sizable as _, Size,
         table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState},
+        theme::Theme,
         tooltip::Tooltip,
     },
     div,
@@ -25,7 +26,7 @@ use crate::{
     data::Dataset,
     rows::{ROW_COUNT, Row, row},
     severity,
-    theme::AMBER,
+    theme::Palette,
 };
 use nenrin_core::filter::SortDir;
 
@@ -38,6 +39,11 @@ const SELECTION_BAR: f32 = 2.0;
 const CELL_PADDING_X: f32 = 8.0;
 /// Advance of one JetBrains Mono character at 13 px (600/1000 em).
 const CHAR_ADVANCE: f32 = 7.8;
+/// Colour of the selected-row bar: the palette's own token, since amber fails 3:1 on light.
+fn selection_bar_hex(dark: bool) -> u32 {
+    Palette::for_mode(dark).selection_bar
+}
+
 const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 const TOOLTIP_MAX_CHARS: usize = 2000;
 const LOG_ALWAYS_TIP: &str = "Information (EVTX level 0, LogAlways)";
@@ -336,6 +342,9 @@ impl TimelineDelegate {
             return;
         }
         self.dir = dir;
+        if let Source::Data(data) = &self.source {
+            data.set_sort(dir);
+        }
         self.cached = None;
         // The same event keeps its highlight at its new position.
         let moved = self
@@ -418,12 +427,12 @@ impl TableDelegate for TimelineDelegate {
             .child(self.header_text(col_ix))
     }
 
-    /// Row container; the selected row gets the amber bar.
+    /// Row container; the selected row gets the selection bar.
     fn render_tr(
         &mut self,
         row_ix: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let row = div().id(("row", row_ix)).relative();
         if self.selected != Some(row_ix) {
@@ -436,7 +445,9 @@ impl TableDelegate for TimelineDelegate {
                 .top_0()
                 .bottom_0()
                 .w(px(SELECTION_BAR))
-                .bg(crate::theme::color(AMBER)),
+                .bg(crate::theme::color(selection_bar_hex(
+                    Theme::global(cx).is_dark(),
+                ))),
         )
     }
 
@@ -631,6 +642,13 @@ mod tests {
     use nenrin_core::time::TsStatus;
 
     #[test]
+    fn the_selection_bar_uses_the_light_safe_colour_in_light_mode() {
+        // docs/design/v0.1-ui.md 6.3: amber #e8b04b in dark, brown #7d4f12 in light (3:1 rule).
+        assert_eq!(selection_bar_hex(true), 0xe8b04b);
+        assert_eq!(selection_bar_hex(false), 0x7d4f12);
+    }
+
+    #[test]
     fn descending_reverses_and_ascending_keeps_the_order() {
         assert_eq!(source_index(0, 10, false), 0);
         assert_eq!(source_index(3, 10, false), 3);
@@ -721,6 +739,16 @@ mod tests {
         assert_eq!(ids(&delegate), [Some(2), Some(3), Some(0), Some(1)]);
         delegate.set_dir(SortDir::Desc);
         assert_eq!(ids(&delegate), [Some(0), Some(3), Some(2), Some(1)]);
+    }
+
+    #[test]
+    fn flipping_the_sort_is_recorded_on_the_dataset() {
+        let data = Arc::new(crate::data::test_dataset(&[(100, TsStatus::Ok)]));
+        let mut delegate = TimelineDelegate::new(Source::Data(data.clone()));
+        delegate.set_dir(SortDir::Desc);
+        assert_eq!(data.sort(), SortDir::Desc);
+        delegate.set_dir(SortDir::Asc);
+        assert_eq!(data.sort(), SortDir::Asc);
     }
 
     #[test]
@@ -828,7 +856,7 @@ mod tests {
             time_range: Some((200, 300)),
             ..Filter::default()
         };
-        let kept = Arc::new(data.with_result(data.loaded.store.filter(&keep)));
+        let kept = Arc::new(data.with_result(keep.clone(), data.loaded.store.filter(&keep)));
         delegate.replace_source(Source::Data(kept));
         assert_eq!(delegate.selected_row_id(), Some(1));
         assert_eq!(
@@ -840,7 +868,7 @@ mod tests {
             time_range: Some((300, 300)),
             ..Filter::default()
         };
-        let dropped = Arc::new(data.with_result(data.loaded.store.filter(&drop)));
+        let dropped = Arc::new(data.with_result(drop.clone(), data.loaded.store.filter(&drop)));
         delegate.replace_source(Source::Data(dropped));
         assert_eq!(delegate.selected_row_id(), None);
         assert_eq!(delegate.selected, None);
