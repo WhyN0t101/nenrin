@@ -34,9 +34,7 @@ pub struct Palette {
 }
 
 /// Amber fill of the primary button and the selection bar, same in both themes.
-/// Amber fill of the primary button and the selection bar, same in both themes.
 pub const AMBER: u32 = 0xe8b04b;
-/// Text on an amber fill.
 /// Text on an amber fill.
 pub const ON_AMBER: u32 = 0x1c1814;
 

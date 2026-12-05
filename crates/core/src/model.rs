@@ -29,8 +29,7 @@ impl EventFlags {
     }
 }
 
-/// Normalised severity.
-/// Normalised severity shown in the table; the EVTX word is applied in the app.
+/// Normalised severity; the app shows EVTX level 0 as Information.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[repr(u8)]
 pub enum Severity {

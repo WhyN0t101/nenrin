@@ -229,9 +229,8 @@ impl Source {
         }
     }
 
-    /// Stable key of the row shown at `pos`: the synthetic index or the store row id. It does
-    /// not change when the sort direction flips.
     /// Stable key of the row shown at `pos`: the synthetic index or the store row id.
+    /// It does not change when the sort direction flips.
     fn key_at(&self, pos: usize, dir: SortDir) -> Option<usize> {
         match self {
             Source::Synthetic => Some(source_index(pos, ROW_COUNT, dir == SortDir::Desc)),
@@ -407,7 +406,7 @@ impl TableDelegate for TimelineDelegate {
         )
     }
 
-    /// One cell: severity marker for Level, text elsewhere, plus a tooltip when truncated.
+    /// One cell: severity marker for Level, text elsewhere, plus a tooltip when truncated or for level 0 (LogAlways).
     fn render_td(
         &mut self,
         row_ix: usize,
@@ -475,7 +474,6 @@ fn refresh_header(
     });
 }
 
-/// The table plus the actions that act on its selection.
 /// The table plus the actions that act on its selection.
 pub struct Timeline {
     table: Entity<TableState<TimelineDelegate>>,
@@ -624,7 +622,10 @@ mod tests {
         // Shape 10 px plus 6 px gap precede the word.
         let widest = severity::label(nenrin_core::model::Severity::Info);
         assert_eq!(widest, "Information");
-        let needed = 16.0 + widest.chars().count() as f32 * CHAR_ADVANCE + 2.0 * CELL_PADDING_X;
+        let needed = severity::MARKER_SHAPE_PX
+            + severity::MARKER_GAP_PX
+            + widest.chars().count() as f32 * CHAR_ADVANCE
+            + 2.0 * CELL_PADDING_X;
         assert!(needed <= SPECS[COL_LEVEL].width, "{needed}");
     }
 
@@ -689,6 +690,20 @@ mod tests {
         let (text, tip) = delegate.cell(&row, COL_LEVEL);
         assert_eq!(text.as_ref(), "Information");
         assert!(tip.expect("level 0 has a tooltip").contains("LogAlways"));
+    }
+
+    #[test]
+    fn level_four_reads_information_without_a_tooltip() {
+        // Owner decision 2026-12-04: only level 0 is LogAlways.
+        let source = Source::Data(Arc::new(crate::data::test_dataset_at_level(
+            &[(100, TsStatus::Ok)],
+            4,
+        )));
+        let delegate = TimelineDelegate::new(source);
+        let row = delegate.source.row(0).expect("row 0");
+        let (text, tip) = delegate.cell(&row, COL_LEVEL);
+        assert_eq!(text.as_ref(), "Information");
+        assert_eq!(tip, None);
     }
 
     fn million_rows() -> Source {
