@@ -87,6 +87,15 @@ Agents never open a window. The owner works on Hyprland on their own screen, and
 - Never claim a result you did not see. Say plainly what you skipped and what you could not verify.
 - Reports go to `docs/reports/` (path in your brief) and are committed; reply with three lines plus the path.
 
+## TWEAK annotations
+
+The owner marks improvement proposals in code with `// TWEAK:` comments.
+
+- Every audit lists all of them (`grep -rn "TWEAK:" crates/`) and judges each: adopt now, adopt later or reject, with evidence and a reason. The audit stays read-only.
+- The orchestrator removes every judged TWEAK line in the round's merge commit. An adopt-now TWEAK gets its change from a code agent; adopt-later ones become scheduled work.
+- `docs/findings.md` and the audit report keep the record: original text, file and line, verdict, reasoning, and the commit that removed or applied it.
+- Agents other than the auditor do not add, edit or remove TWEAK lines.
+
 ## Definition of done
 
 - fmt, clippy (`-D warnings`) and tests pass.
