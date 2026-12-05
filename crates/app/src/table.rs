@@ -691,6 +691,20 @@ mod tests {
         assert!(tip.expect("level 0 has a tooltip").contains("LogAlways"));
     }
 
+    #[test]
+    fn level_four_reads_information_without_a_tooltip() {
+        // Owner decision 2026-12-04: only level 0 is LogAlways.
+        let source = Source::Data(Arc::new(crate::data::test_dataset_at_level(
+            &[(100, TsStatus::Ok)],
+            4,
+        )));
+        let delegate = TimelineDelegate::new(source);
+        let row = delegate.source.row(0).expect("row 0");
+        let (text, tip) = delegate.cell(&row, COL_LEVEL);
+        assert_eq!(text.as_ref(), "Information");
+        assert_eq!(tip, None);
+    }
+
     fn million_rows() -> Source {
         let rows: Vec<_> = (0..1_000_000).map(|i| (i * 100, TsStatus::Ok)).collect();
         data_source(&rows)
