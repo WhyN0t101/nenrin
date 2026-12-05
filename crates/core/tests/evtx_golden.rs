@@ -107,7 +107,7 @@ fn committed_fixtures_match_the_manifest() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 2);
+    assert_eq!(checked, 3);
 }
 
 /// `chunks()` walks in record order, so for this wrapped log file chunks 0..=7 come after 8
