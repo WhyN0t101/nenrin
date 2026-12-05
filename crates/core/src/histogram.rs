@@ -113,16 +113,21 @@ impl Store {
         let Some((from, to)) = filter.time_range else {
             return Some((all, histogram));
         };
-        let known = all.ids.get(..all.known).unwrap_or_default();
-        let ts = |row: &u32| {
-            self.ts_utc_ns
-                .get(*row as usize)
-                .copied()
-                .unwrap_or(i64::MIN)
+        let (lo, hi) = {
+            let known = all.ids.get(..all.known).unwrap_or_default();
+            let ts = |row: &u32| {
+                self.ts_utc_ns
+                    .get(*row as usize)
+                    .copied()
+                    .unwrap_or(i64::MIN)
+            };
+            let lo = known.partition_point(|r| ts(r) < from);
+            (lo, known.partition_point(|r| ts(r) <= to).max(lo))
         };
-        let lo = known.partition_point(|r| ts(r) < from);
-        let hi = known.partition_point(|r| ts(r) <= to).max(lo);
-        let ids = known.get(lo..hi).unwrap_or_default().to_vec();
+        // In place, so a wide brush does not hold a second copy of the ids.
+        let mut ids = all.ids;
+        ids.truncate(hi);
+        ids.drain(..lo);
         let narrowed = FilterResult {
             known: ids.len(),
             ids,

@@ -10,7 +10,10 @@ use std::time::Instant;
 
 use common::sample;
 use nenrin_core::evtx_source::{IngestParams, ingest_to_vec};
+use std::sync::atomic::AtomicBool;
+
 use nenrin_core::filter::{Filter, SortDir};
+use nenrin_core::group::GroupKey;
 use nenrin_core::model::Event;
 use nenrin_core::store::{Store, StoreBuilder};
 use nenrin_core::time::TsStatus;
@@ -128,4 +131,88 @@ fn store_scale() {
         });
         drop(store);
     }
+}
+
+/// R1b gates: `cargo test -p nenrin-core --release --test store_scale r1b -- --ignored --nocapture`
+#[test]
+#[ignore = "benchmark; run explicitly in release mode on an idle machine"]
+fn r1b_scale() {
+    let Some(path) = sample("security_big_sample.evtx") else {
+        return;
+    };
+    let (base, _) = ingest_to_vec(&path, IngestParams::default()).expect("ingest");
+    let (lo, hi) = time_span(&base);
+    let rows = 5_000_000;
+    let store = replicate(&base, rows);
+    let span = (hi - lo + 1) * (rows.div_ceil(base.len()) as i64);
+    let mid = lo + span / 2;
+    println!("rows={} load_avg={}", store.len(), load_avg());
+    let cancel = AtomicBool::new(false);
+    let all = store.filter(&Filter::default());
+    println!(
+        "peak_rss_mib after build and first full filter: {:?}",
+        peak_rss_mib()
+    );
+    bench("histogram 1024 buckets (full result)", rows, || {
+        store.histogram(&all, 1024).counts.len()
+    });
+    println!("peak_rss_mib after histogram x3: {:?}", peak_rss_mib());
+    bench("filter, default", rows, || {
+        store.filter(&Filter::default()).count()
+    });
+    println!("peak_rss_mib after plain filter x3: {:?}", peak_rss_mib());
+    bench("filter_with_histogram, default", rows, || {
+        store
+            .filter_with_histogram(&Filter::default(), 1024, &cancel)
+            .map_or(0, |(r, _)| r.count())
+    });
+    println!(
+        "peak_rss_mib after filter_with_histogram x3: {:?}",
+        peak_rss_mib()
+    );
+    let ranged = Filter {
+        time_range: Some((mid, mid + span / 10)),
+        ..Filter::default()
+    };
+    bench("filter, 10% time range", rows, || {
+        store.filter(&ranged).count()
+    });
+    bench("filter_with_histogram, 10% time range", rows, || {
+        store
+            .filter_with_histogram(&ranged, 1024, &cancel)
+            .map_or(0, |(r, _)| r.count())
+    });
+    let facet = Filter {
+        event_codes: vec![4624],
+        ..Filter::default()
+    };
+    bench("filter, event 4624", rows, || store.filter(&facet).count());
+    bench("filter_with_histogram, event 4624", rows, || {
+        store
+            .filter_with_histogram(&facet, 1024, &cancel)
+            .map_or(0, |(r, _)| r.count())
+    });
+    for key in [
+        GroupKey::Level,
+        GroupKey::EventId,
+        GroupKey::Channel,
+        GroupKey::Provider,
+        GroupKey::Computer,
+        GroupKey::User,
+    ] {
+        bench(&format!("group_counts {key:?} (full result)"), rows, || {
+            store.group_counts(&all, key, 50).groups.len()
+        });
+    }
+    println!(
+        "peak_rss_mib at end: {:?} load_avg={}",
+        peak_rss_mib(),
+        load_avg()
+    );
+}
+
+fn load_avg() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
 }

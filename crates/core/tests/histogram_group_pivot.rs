@@ -498,7 +498,8 @@ fn pivots_build_literal_filters_from_stored_fields() {
 #[test]
 fn a_row_without_a_usable_time_has_no_time_pivot() {
     for status in [TsStatus::Unknown, TsStatus::OutOfRange] {
-        let store = build(&[full_event(i64::MIN, status)]);
+        // A mid-range value: the status alone, not an overflow, must refuse the window.
+        let store = build(&[full_event(1_000 * NS, status)]);
         let row = store.row(0).expect("row");
         assert_eq!(
             pivot_filter(&row, Pivot::TimeWindow),
