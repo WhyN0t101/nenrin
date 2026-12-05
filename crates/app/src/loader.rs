@@ -368,6 +368,61 @@ mod tests {
             }
         }
 
+        /// Peak resident memory (`VmHWM`, MiB) of process `pid`, if it still exists.
+        fn peak_mib(pid: &str) -> Option<f64> {
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+            let kib: f64 = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmHWM:"))?
+                .trim()
+                .trim_end_matches("kB")
+                .trim()
+                .parse()
+                .ok()?;
+            Some(kib / 1024.0)
+        }
+
+        /// A6-07: peak memory of a 5M-row load through the worker. The UI process high-water
+        /// mark plus the largest worker high-water mark (sampled while a worker runs) is an
+        /// upper bound of the combined peak; workers run one at a time.
+        #[test]
+        #[ignore = "measurement; needs tests/samples and an idle machine"]
+        fn perf_peak_rss_5m_worker() {
+            const COPIES_FOR_5M: usize = 81;
+            let pid_sink = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let config = HostConfig {
+                pid_sink: Some(pid_sink.clone()),
+                ..host_config()
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            let sampler = {
+                let (stop, pid_sink) = (stop.clone(), pid_sink.clone());
+                thread::spawn(move || {
+                    let mut worst: f64 = 0.0;
+                    while !stop.load(Ordering::Relaxed) {
+                        let pid = pid_sink.load(Ordering::SeqCst);
+                        if let Some(mib) = peak_mib(&pid.to_string()) {
+                            worst = worst.max(mib);
+                        }
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    worst
+                })
+            };
+            let start = Instant::now();
+            let data = loaded(poll(&spawn_using(vec![sample(); COPIES_FOR_5M], config)));
+            let seconds = start.elapsed().as_secs_f64();
+            stop.store(true, Ordering::Relaxed);
+            let worker = sampler.join().expect("sampler");
+            let ui = peak_mib("self").expect("own status");
+            println!(
+                "5M worker load: rows {}, {seconds:.1} s, UI peak {ui:.0} MiB, largest worker peak {worker:.0} MiB, sum {:.0} MiB, load avg {}",
+                data.shown(),
+                ui + worker,
+                load_average()
+            );
+        }
+
         #[test]
         #[ignore = "measurement; needs tests/samples and an idle machine"]
         fn perf_rss_open_reopen_cancel() {
