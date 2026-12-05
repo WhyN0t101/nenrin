@@ -1,7 +1,7 @@
 //! Display time zone (ADR-027): stored instants stay UTC `i64` ns; only the text changes.
 //! The offset comes from an [`OffsetProvider`] so tests use a fixed rule instead of the host zone.
 
-use chrono::{Local, Offset as _, TimeZone as _};
+use jiff::{Timestamp, tz::TimeZone};
 
 const NS_PER_SEC: i64 = 1_000_000_000;
 
@@ -62,15 +62,13 @@ impl OffsetProvider for Utc {
     }
 }
 
-/// The host's local zone, DST aware.
+/// The host's local zone, DST aware. jiff caches the detected zone for five minutes.
 pub struct SystemLocal;
 
 impl OffsetProvider for SystemLocal {
     fn offset_secs(&self, utc_secs: i64) -> i32 {
-        Local
-            .timestamp_opt(utc_secs, 0)
-            .single()
-            .map_or(0, |t| t.offset().fix().local_minus_utc())
+        // An instant jiff cannot represent, or an undetectable zone, reads as UTC.
+        Timestamp::from_second(utc_secs).map_or(0, |at| TimeZone::system().to_offset(at).seconds())
     }
 }
 
@@ -300,6 +298,18 @@ mod tests {
             assert_eq!(parse_wall_ns(bad), None, "{bad:?}");
         }
         assert!(parse_wall_ns("2024-02-29 00:00:00").is_some());
+    }
+
+    #[test]
+    fn the_system_zone_gives_a_whole_minute_offset_within_a_day() {
+        // No host-zone literal: every real zone offset is a whole number of minutes and under 24 h.
+        for secs in [0_i64, 1_704_067_200, 1_720_000_000] {
+            let offset = SystemLocal.offset_secs(secs);
+            assert_eq!(offset % 60, 0, "{offset} s at {secs}");
+            assert!(offset.abs() < 24 * 3600, "{offset} s at {secs}");
+        }
+        // An instant outside jiff's range falls back to UTC instead of failing.
+        assert_eq!(SystemLocal.offset_secs(i64::MAX), 0);
     }
 
     #[test]

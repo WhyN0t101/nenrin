@@ -4381,8 +4381,8 @@ dependencies = [
 name = "nenrin-app"
 version = "0.0.1"
 dependencies = [
- "chrono",
  "gpui-kit",
+ "jiff 0.2.46",
  "nenrin-core",
 ]
 
