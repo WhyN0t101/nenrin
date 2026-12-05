@@ -279,3 +279,31 @@ fn loaded_keeps_each_sources_recorded_fingerprint_in_input_order() {
     assert_eq!(loaded.fingerprints[0].mtime, Some(mtime));
     assert_eq!(loaded.fingerprints.len(), loaded.reports.len());
 }
+
+/// Source indexes are `u16` (audit 5 item 11a): 65,535 sources load, one more is refused
+/// before any file is touched. Empty files are cheap and load as failed sources with an issue.
+#[test]
+fn sixty_five_thousand_five_hundred_thirty_five_sources_load_and_one_more_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths: Vec<PathBuf> = (0..u32::from(u16::MAX))
+        .map(|i| {
+            let p = dir.path().join(format!("{i}.evtx"));
+            std::fs::File::create(&p).expect("create");
+            p
+        })
+        .collect();
+    assert_eq!(paths.len(), 65_535);
+    let loaded = load_evtx(&paths, &AtomicBool::new(false), &|_| {}).expect("65,535 sources");
+    assert_eq!(loaded.reports.len(), 65_535);
+    assert_eq!(loaded.fingerprints.len(), 65_535);
+    assert_eq!(
+        loaded.issues.last().map(|i| i.source_ix),
+        Some(65_534),
+        "the last source keeps the highest index"
+    );
+
+    // The count is checked first, so these paths are never opened.
+    let too_many = vec![PathBuf::from("/nonexistent/nenrin.evtx"); 65_536];
+    let err = load_evtx(&too_many, &AtomicBool::new(false), &|_| {}).expect_err("must fail");
+    assert!(matches!(err, LoadError::TooManySources), "{err:?}");
+}
