@@ -238,14 +238,17 @@ impl Run {
             let item = match next {
                 Ok(Some(item)) => item,
                 Ok(None) => return,
-                Err(_) => {
+                Err(payload) => {
                     // The cursor may not have advanced; stop rather than loop forever.
                     self.issue(
                         IssueSeverity::Fatal,
                         IssueCode::ChunkPanic,
                         None,
                         None,
-                        "parser panicked while reading a chunk; remaining chunks not read".into(),
+                        format!(
+                            "parser panicked while reading a chunk ({}); remaining chunks not read",
+                            panic_text(payload.as_ref())
+                        ),
                     );
                     return;
                 }
@@ -348,14 +351,17 @@ impl Run {
         }));
         match outcome {
             Ok(()) => {}
-            Err(_) => {
+            Err(payload) => {
                 self.chunks_skipped += 1;
                 self.issue(
                     IssueSeverity::SkipChunk,
                     IssueCode::ChunkPanic,
                     Some(index),
                     None,
-                    "parser panicked; rest of the chunk skipped".into(),
+                    format!(
+                        "parser panicked ({}); rest of the chunk skipped",
+                        panic_text(payload.as_ref())
+                    ),
                 );
             }
         }
@@ -412,6 +418,10 @@ impl Run {
         sink: &mut impl FnMut(Event),
     ) {
         let event_record_id = record.event_record_id;
+        #[cfg(test)]
+        if PANIC_ON_RECORD.with(|p| p.get()) == Some(event_record_id) {
+            panic!("injected panic at record {event_record_id}");
+        }
         let recovered = record.recovered;
         let ns = record.timestamp.as_nanosecond();
         let json = match record.into_json_value() {
@@ -493,6 +503,21 @@ impl Run {
             status,
         }
     }
+}
+
+/// Text of a caught panic: the payload of `panic!` is a `&str` or a `String`.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-text panic payload".into())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: a record with this id panics when processed.
+    static PANIC_ON_RECORD: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Record id named by a parser error, when it has one.
@@ -919,5 +944,47 @@ mod tests {
             normalise(&j, 0, prov()).expect("event").user.as_deref(),
             Some("actor")
         );
+    }
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/evtx")
+            .join(name)
+    }
+
+    #[test]
+    fn panic_in_a_record_is_a_counted_chunk_issue_that_names_the_payload() {
+        PANIC_ON_RECORD.with(|p| p.set(Some(3)));
+        let (events, report) =
+            ingest_to_vec(&fixture("new-user-security.evtx"), IngestParams::default())
+                .expect("ingest");
+        PANIC_ON_RECORD.with(|p| p.set(None));
+        // The fixture holds records 1..=4 in chunk 0: 1 and 2 are read before the panic.
+        let ids: Vec<u64> = events
+            .iter()
+            .map(|e| e.provenance.locator.event_record_id)
+            .collect();
+        assert_eq!(ids, vec![1, 2]);
+        assert_eq!(report.issue_counts.get(&IssueCode::ChunkPanic), Some(&1));
+        let issue = report
+            .issues
+            .iter()
+            .find(|i| i.code == IssueCode::ChunkPanic)
+            .expect("issue");
+        assert_eq!(issue.chunk_index, Some(0));
+        assert!(
+            issue.message.contains("injected panic at record 3"),
+            "{}",
+            issue.message
+        );
+        assert_eq!(report.status, SourceStatus::Partial);
+    }
+
+    #[test]
+    fn panic_text_reads_str_string_and_other_payloads() {
+        let text = |p: Box<dyn std::any::Any + Send>| panic_text(p.as_ref());
+        assert_eq!(text(Box::new("static text")), "static text");
+        assert_eq!(text(Box::new(String::from("owned text"))), "owned text");
+        assert_eq!(text(Box::new(7_u32)), "non-text panic payload");
     }
 }
