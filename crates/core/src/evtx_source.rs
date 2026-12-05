@@ -125,12 +125,12 @@ pub fn ingest_to_vec(
 /// Checksums are not enforced by the parser: a bad one would drop the whole chunk when
 /// loading it. `parse_chunk` checks them itself and warns instead. This must reach the parser
 /// through `with_configuration`; `chunk.parse` ignores the setting.
-fn parser_settings() -> ParserSettings {
+pub(crate) fn parser_settings() -> ParserSettings {
     ParserSettings::new().validate_checksums(false)
 }
 
-const FILE_HEADER_BYTES: u64 = 4096;
-const CHUNK_BYTES: u64 = 65_536;
+pub(crate) const FILE_HEADER_BYTES: u64 = 4096;
+pub(crate) const CHUNK_BYTES: u64 = 65_536;
 
 /// Mutable state of one ingest: counters, issues, and the guards that stop the walk.
 struct Run {
