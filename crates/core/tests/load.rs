@@ -10,7 +10,8 @@ use common::sample;
 use nenrin_core::evtx_source::{IngestParams, SourceError, ingest_to_vec};
 use nenrin_core::filter::{Filter, FilterResult};
 use nenrin_core::hash::GuardError;
-use nenrin_core::load::{LoadError, Loaded, Progress, load_evtx};
+use nenrin_core::host::ParserMode;
+use nenrin_core::load::{LoadError, Loaded, Progress, load_evtx as load_in_mode};
 use nenrin_core::model::{IssueCode, RecordIssue, SourceReport, SourceStatus};
 use nenrin_core::store::{RowView, Store};
 
@@ -19,6 +20,15 @@ const B: &str = "Application_no_crc32.evtx";
 
 fn fixtures() -> (PathBuf, PathBuf) {
     (sample(A).expect("committed"), sample(B).expect("committed"))
+}
+
+/// These tests cover the loader itself, in this process; the worker is covered in `nenrin-parser`.
+fn load_evtx<P: AsRef<Path>>(
+    paths: &[P],
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(Progress) + Sync),
+) -> Result<Loaded, LoadError> {
+    load_in_mode(paths, cancel, progress, ParserMode::InProcess)
 }
 
 fn assert_send_sync<T: Send + Sync>() {}

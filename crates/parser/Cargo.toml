@@ -1,0 +1,16 @@
+[package]
+name = "nenrin-parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "nenrin-parser"
+path = "src/main.rs"
+
+[dependencies]
+nenrin-core = { path = "../core" }

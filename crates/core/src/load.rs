@@ -9,8 +9,9 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::evtx_source::{IngestParams, SourceError, ingest_path_fingerprinted};
+use crate::evtx_source::{IngestParams, IngestTick, SourceError, ingest_path_fingerprinted};
 use crate::hash::Fingerprint;
+use crate::host::{self, HostConfig, ParserMode};
 use crate::model::{RecordIssue, SourceReport};
 use crate::store::{Store, StoreBuilder, StoreError};
 
@@ -65,12 +66,27 @@ pub enum LoadError {
     Store(#[from] StoreError),
 }
 
-/// Loads `paths` into one store. `cancel` is read between chunks; `progress` is called from
-/// the calling thread before each chunk and after each file.
+/// Loads `paths` into one store with the worker found next to the running executable.
+/// See [`load_evtx_with`].
 pub fn load_evtx<P: AsRef<Path>>(
     paths: &[P],
     cancel: &AtomicBool,
     progress: &(dyn Fn(Progress) + Sync),
+    mode: ParserMode,
+) -> Result<Loaded, LoadError> {
+    load_evtx_with(paths, cancel, progress, mode, &HostConfig::default())
+}
+
+/// Loads `paths` into one store. `cancel` is read between chunks; `progress` is called from
+/// the calling thread before each chunk and after each file. With [`ParserMode::Worker`] a
+/// worker that fails turns its source into a partial one (status `Partial`, one counted
+/// issue) instead of failing the load.
+pub fn load_evtx_with<P: AsRef<Path>>(
+    paths: &[P],
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(Progress) + Sync),
+    mode: ParserMode,
+    host_config: &HostConfig,
 ) -> Result<Loaded, LoadError> {
     if u16::try_from(paths.len()).is_err() {
         return Err(LoadError::TooManySources);
@@ -108,31 +124,31 @@ pub fn load_evtx<P: AsRef<Path>>(
         let store_err: RefCell<Option<StoreError>> = RefCell::new(None);
         let base = totals;
         let events = Cell::new(base.events);
-        let report = ingest_path_fingerprinted(
-            path,
-            params,
-            |event| {
-                if store_err.borrow().is_some() {
-                    return;
-                }
-                match builder.push(&event) {
-                    Ok(_) => events.set(events.get() + 1),
-                    Err(e) => *store_err.borrow_mut() = Some(e),
-                }
-            },
-            |tick| {
-                if cancel.load(Ordering::Relaxed) || store_err.borrow().is_some() {
-                    return false;
-                }
-                progress(Progress {
-                    bytes_read: base.bytes_read + tick.bytes_done,
-                    events: events.get(),
-                    issues: base.issues + tick.issues,
-                    ..base
-                });
-                true
-            },
-        );
+        let sink = |event| {
+            if store_err.borrow().is_some() {
+                return;
+            }
+            match builder.push(&event) {
+                Ok(_) => events.set(events.get() + 1),
+                Err(e) => *store_err.borrow_mut() = Some(e),
+            }
+        };
+        let tick = |tick: IngestTick| {
+            if cancel.load(Ordering::Relaxed) || store_err.borrow().is_some() {
+                return false;
+            }
+            progress(Progress {
+                bytes_read: base.bytes_read + tick.bytes_done,
+                events: events.get(),
+                issues: base.issues + tick.issues,
+                ..base
+            });
+            true
+        };
+        let report = match mode {
+            ParserMode::InProcess => ingest_path_fingerprinted(path, params, sink, tick),
+            ParserMode::Worker => host::parse_source(host_config, path, params, cancel, sink, tick),
+        };
         if let Some(e) = store_err.into_inner() {
             return Err(e.into());
         }

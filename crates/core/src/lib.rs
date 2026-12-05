@@ -14,6 +14,8 @@
 pub mod evtx_source;
 pub mod filter;
 pub mod hash;
+pub mod host;
+pub mod ipc;
 pub mod load;
 pub mod model;
 pub mod raw_xml;

@@ -5,17 +5,20 @@
 //! file that is not the evidence that was loaded.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use evtx::EvtxChunkData;
 use evtx::err::EvtxError;
+use sha2::{Digest, Sha256};
 
 use crate::evtx_source::{CHUNK_BYTES, FILE_HEADER_BYTES, parser_settings};
 use crate::hash::{Fingerprint, HashError, fingerprint_file};
-use crate::model::Locator;
+use crate::host::{self, HostConfig, ParserMode};
+use crate::ipc::SourceCheck;
+use crate::model::{IssueCode, Locator};
 
 /// Why the XML of a record could not be produced. Each cause is its own variant.
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +52,15 @@ pub enum RawXmlError {
         event_record_id: u64,
         message: String,
     },
+    #[error("different size: recorded {recorded} bytes, found {found}")]
+    SizeDiffers { recorded: u64, found: u64 },
+    #[error("different SHA-256")]
+    Sha256Differs,
+    #[error("the file changed while it was being read")]
+    ChangedWhileReading,
+    /// The worker process failed while producing the XML; `code` says how.
+    #[error("{code} ({detail})")]
+    Worker { code: IssueCode, detail: String },
 }
 
 /// Why a chosen file is not the recorded source.
@@ -96,22 +108,29 @@ pub fn raw_xml(
             found,
         });
     }
-    let chunk_index = locator.chunk_index;
+    let start = chunk_start(locator.chunk_index, meta.len())?;
+    file.seek(SeekFrom::Start(start)).map_err(io)?;
+    let mut data = Vec::new();
+    file.take(CHUNK_BYTES).read_to_end(&mut data).map_err(io)?;
+    render_guarded(data, locator)
+}
+
+/// Byte offset of chunk `chunk_index`, or `ChunkOutOfRange` when it does not fit in `len`.
+fn chunk_start(chunk_index: u32, len: u64) -> Result<u64, RawXmlError> {
     let out_of_range = || RawXmlError::ChunkOutOfRange { chunk_index };
     let start = u64::from(chunk_index)
         .checked_mul(CHUNK_BYTES)
         .and_then(|o| o.checked_add(FILE_HEADER_BYTES))
         .ok_or_else(out_of_range)?;
-    if start
-        .checked_add(CHUNK_BYTES)
-        .is_none_or(|end| end > meta.len())
-    {
+    if start.checked_add(CHUNK_BYTES).is_none_or(|end| end > len) {
         return Err(out_of_range());
     }
-    file.seek(SeekFrom::Start(start)).map_err(io)?;
-    let mut data = Vec::new();
-    file.take(CHUNK_BYTES).read_to_end(&mut data).map_err(io)?;
-    // The parser is third-party code on hostile bytes; a panic becomes a typed error.
+    Ok(start)
+}
+
+/// The parser is third-party code on hostile bytes; a panic becomes a typed error.
+fn render_guarded(data: Vec<u8>, locator: &Locator) -> Result<String, RawXmlError> {
+    let chunk_index = locator.chunk_index;
     catch_unwind(AssertUnwindSafe(|| {
         render(data, chunk_index, locator.event_record_id)
     }))
@@ -121,6 +140,77 @@ pub fn raw_xml(
             message: "parser panicked".into(),
         })
     })
+}
+
+/// XML of the record at `locator` from a file the user chose, checked and read in one pass on
+/// one open handle (F6, audit 7): size and SHA-256 must equal `recorded`, and the chunk comes
+/// from the very bytes that were hashed. A swap of the path after the open is not seen (the
+/// handle keeps the old file); a change of the file during the pass changes the hash. Reads
+/// the whole file, so it is for the choose-another-copy case, not for every click.
+pub fn raw_xml_verified(
+    path: &Path,
+    locator: &Locator,
+    recorded: &Fingerprint,
+) -> Result<String, RawXmlError> {
+    let io = |source: io::Error| match source.kind() {
+        io::ErrorKind::NotFound => RawXmlError::FileMissing {
+            path: path.to_path_buf(),
+        },
+        _ => RawXmlError::Io {
+            path: path.to_path_buf(),
+            source,
+        },
+    };
+    let mut file = File::open(path).map_err(io)?;
+    let len = file.metadata().map_err(io)?.len();
+    if len != recorded.size {
+        return Err(RawXmlError::SizeDiffers {
+            recorded: recorded.size,
+            found: len,
+        });
+    }
+    let start = chunk_start(locator.chunk_index, len)?;
+    let data = hash_and_capture(&mut file, start, recorded)?.map_err(io)?;
+    render_guarded(data, locator)
+}
+
+/// Reads `r` to its end, hashing every byte and keeping the `CHUNK_BYTES` at `start`.
+/// The outer error is a mismatch with `recorded`; the inner one is an I/O failure.
+fn hash_and_capture(
+    r: &mut impl Read,
+    start: u64,
+    recorded: &Fingerprint,
+) -> Result<io::Result<Vec<u8>>, RawXmlError> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0_u8; 1 << 20];
+    let mut captured = Vec::with_capacity(usize::try_from(CHUNK_BYTES).unwrap_or(0));
+    let mut offset = 0_u64;
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Ok(Err(e)),
+        };
+        let block = buf.get(..n).unwrap_or_default();
+        hasher.update(block);
+        let from = start.saturating_sub(offset);
+        if let Some(part) = usize::try_from(from).ok().and_then(|f| block.get(f..)) {
+            let room = usize::try_from(CHUNK_BYTES).unwrap_or(0) - captured.len();
+            captured.extend_from_slice(part.get(..part.len().min(room)).unwrap_or_default());
+        }
+        offset += n as u64;
+    }
+    if offset != recorded.size {
+        return Err(RawXmlError::SizeDiffers {
+            recorded: recorded.size,
+            found: offset,
+        });
+    }
+    if <[u8; 32]>::from(hasher.finalize()) != recorded.sha256 {
+        return Err(RawXmlError::Sha256Differs);
+    }
+    Ok(Ok(captured))
 }
 
 fn render(data: Vec<u8>, chunk_index: u32, event_record_id: u64) -> Result<String, RawXmlError> {
@@ -180,4 +270,94 @@ pub fn verify_source_file(path: &Path, recorded: &Fingerprint) -> Result<(), Ver
         return Err(VerifyError::Sha256Differs);
     }
     Ok(())
+}
+
+/// XML of one record, parsed by `mode`: in the worker process (`Worker`, the only mode the app
+/// uses) or in this process. `check` says how the file is compared with `recorded` first.
+pub fn raw_xml_with(
+    mode: ParserMode,
+    cfg: &HostConfig,
+    path: &Path,
+    locator: &Locator,
+    recorded: &Fingerprint,
+    check: SourceCheck,
+) -> Result<String, RawXmlError> {
+    match (mode, check) {
+        (ParserMode::Worker, check) => host::raw_xml(cfg, path, locator, recorded, check),
+        (ParserMode::InProcess, SourceCheck::SizeAndMtime) => raw_xml(path, locator, recorded),
+        (ParserMode::InProcess, SourceCheck::Sha256) => raw_xml_verified(path, locator, recorded),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evtx_source::{IngestParams, ingest_to_vec};
+    use crate::hash::fingerprint_file;
+
+    fn fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/evtx/new-user-security.evtx")
+    }
+
+    fn first_locator() -> Locator {
+        let (events, _) = ingest_to_vec(&fixture(), IngestParams::default()).expect("ingest");
+        events.first().expect("an event").provenance.locator
+    }
+
+    #[test]
+    fn a_verified_read_of_an_identical_copy_gives_the_same_xml_whatever_its_mtime() {
+        let original = fixture();
+        let recorded = fingerprint_file(&original).expect("hash");
+        let copy = std::env::temp_dir().join(format!("nenrin-f6-copy-{}.evtx", std::process::id()));
+        std::fs::copy(&original, &copy).expect("copy");
+        let locator = first_locator();
+        let expected = raw_xml(&original, &locator, &recorded).expect("original");
+        let got = raw_xml_verified(&copy, &locator, &recorded);
+        std::fs::remove_file(&copy).expect("cleanup");
+        assert_eq!(got.expect("verified"), expected);
+    }
+
+    fn capture(data: &[u8], recorded: &Fingerprint) -> Result<io::Result<Vec<u8>>, RawXmlError> {
+        hash_and_capture(&mut io::Cursor::new(data), FILE_HEADER_BYTES, recorded)
+    }
+
+    #[test]
+    fn a_byte_that_changes_anywhere_in_the_pass_refuses_the_read() {
+        let bytes = std::fs::read(fixture()).expect("read");
+        let recorded = fingerprint_file(&fixture()).expect("hash");
+        let chunk = usize::try_from(CHUNK_BYTES).expect("small");
+        let in_chunk = usize::try_from(FILE_HEADER_BYTES).expect("small") + 100;
+        let last = bytes.len() - 1;
+        // The unchanged bytes pass and yield exactly the chunk at the given offset.
+        let ok = capture(&bytes, &recorded).expect("match").expect("io");
+        assert_eq!(ok.as_slice(), &bytes[4096..4096 + chunk]);
+        for at in [in_chunk, last, 10] {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            assert!(
+                matches!(
+                    capture(&changed, &recorded),
+                    Err(RawXmlError::Sha256Differs)
+                ),
+                "byte {at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_that_grew_or_shrank_during_the_pass_is_a_size_difference() {
+        let bytes = std::fs::read(fixture()).expect("read");
+        let recorded = fingerprint_file(&fixture()).expect("hash");
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(matches!(
+            capture(&longer, &recorded),
+            Err(RawXmlError::SizeDiffers { .. })
+        ));
+        assert!(matches!(
+            capture(&bytes[..bytes.len() - 1], &recorded),
+            Err(RawXmlError::SizeDiffers { .. })
+        ));
+    }
 }

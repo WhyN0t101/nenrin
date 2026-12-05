@@ -1,0 +1,535 @@
+//! Host side of the parser worker (ADR-009): the UI process never parses untrusted bytes.
+//!
+//! One worker process per request (one source, or one Raw XML read). The worker is a separate
+//! program, `nenrin-parser`, found next to the running executable. Its output is read on a
+//! thread and handed over in batches, so the calling thread can poll the cancel flag while the
+//! worker is busy. A worker that dies, is killed by its memory cap, or sends bytes that do not
+//! parse as protocol turns one source into a partial source with one counted issue; it is
+//! never restarted (quarantine). Dropping a [`Worker`] kills it.
+
+pub mod limits;
+
+use std::cell::Cell;
+use std::io::{BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::evtx_source::{IngestParams, IngestTick, SourceError};
+use crate::hash::{Fingerprint, fingerprint_file};
+use crate::ipc::{self, IpcError, Request, Response, SourceCheck};
+use crate::model::{
+    Event, IssueCode, IssueSeverity, Locator, PARSER_VERSION, RecordIssue, SourceReport,
+    SourceStatus,
+};
+use crate::raw_xml::RawXmlError;
+
+pub use limits::DEFAULT_MEMORY_LIMIT;
+
+/// How a load or Raw XML read gets its bytes parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParserMode {
+    /// In the `nenrin-parser` worker process. The app uses only this.
+    Worker,
+    /// In the calling process. Exists so core tests can compare against the worker.
+    InProcess,
+}
+
+/// Where the worker is and how much memory it may use.
+#[derive(Debug, Clone)]
+pub struct HostConfig {
+    /// The worker program; `None` means next to the running executable.
+    pub worker_path: Option<PathBuf>,
+    pub memory_limit: u64,
+    /// Receives the process id of each worker started; for tests that kill or watch it.
+    pub pid_sink: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            worker_path: None,
+            memory_limit: DEFAULT_MEMORY_LIMIT,
+            pid_sink: None,
+        }
+    }
+}
+
+/// `nenrin-parser` beside the running executable.
+pub fn default_worker_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let name = format!("nenrin-parser{}", std::env::consts::EXE_SUFFIX);
+    Some(exe.parent()?.join(name))
+}
+
+/// Why a worker could not deliver; becomes an [`IssueCode`] and a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerFailure {
+    pub code: IssueCode,
+    pub detail: String,
+}
+
+impl WorkerFailure {
+    fn new(code: IssueCode, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    fn message(&self) -> String {
+        format!("{} ({})", self.code, self.detail)
+    }
+}
+
+enum Msg {
+    Batch(Vec<Response>),
+    /// The stream ended; `None` is a clean end between frames.
+    End(Option<IpcError>),
+}
+
+/// Events per hand-over; any other message ends the batch at once.
+const BATCH: usize = 256;
+const POLL: Duration = Duration::from_millis(50);
+/// How long a worker may take to stop after `Cancel` before it is killed.
+const CANCEL_GRACE: Duration = Duration::from_secs(2);
+
+/// One running worker process and its limits.
+struct Worker {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    rx: Receiver<Msg>,
+    reader: Option<JoinHandle<()>>,
+    #[cfg(windows)]
+    _job: limits::Job,
+}
+
+impl Worker {
+    fn spawn(cfg: &HostConfig) -> Result<Self, WorkerFailure> {
+        let not_found = |detail: String| WorkerFailure::new(IssueCode::WorkerNotFound, detail);
+        let path = cfg
+            .worker_path
+            .clone()
+            .or_else(default_worker_path)
+            .ok_or_else(|| not_found("cannot locate the running program".into()))?;
+        #[cfg(windows)]
+        let job = limits::Job::new(cfg.memory_limit)
+            .map_err(|e| not_found(format!("cannot create the process limit: {e}")))?;
+        let mut command = Command::new(&path);
+        command
+            .arg(format!("--memory-limit={}", cfg.memory_limit))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // No console window for a worker of a GUI program.
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|e| not_found(format!("{}: {e}", path.display())))?;
+        if let Some(sink) = &cfg.pid_sink {
+            sink.store(child.id(), Ordering::SeqCst);
+        }
+        #[cfg(windows)]
+        if let Err(e) = job.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(not_found(format!("cannot limit the parser process: {e}")));
+        }
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(not_found("the parser pipes could not be opened".into()));
+        };
+        let (tx, rx) = sync_channel(64);
+        let reader =
+            std::thread::spawn(move || read_loop(BufReader::with_capacity(1 << 18, stdout), &tx));
+        Ok(Self {
+            child,
+            stdin: Some(stdin),
+            rx,
+            reader: Some(reader),
+            #[cfg(windows)]
+            _job: job,
+        })
+    }
+
+    fn send(&mut self, req: &Request) -> Result<(), IpcError> {
+        let stdin = self.stdin.as_mut().ok_or(IpcError::Eof)?;
+        ipc::write_header(stdin)?;
+        ipc::write_request(stdin, req)?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    /// Turns the end of the stream into a failure, after the process has been reaped.
+    fn diagnose(&mut self, err: Option<IpcError>) -> WorkerFailure {
+        match err {
+            Some(
+                e @ (IpcError::BadMagic
+                | IpcError::Version { .. }
+                | IpcError::FrameTooLarge { .. }
+                | IpcError::EmptyFrame
+                | IpcError::UnknownKind(_)
+                | IpcError::Malformed(_)),
+            ) => {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                WorkerFailure::new(IssueCode::WorkerProtocol, e.to_string())
+            }
+            _ => {
+                let status = self.reap();
+                classify_exit(status)
+            }
+        }
+    }
+
+    /// Waits briefly for the process to be gone, then kills it.
+    fn reap(&mut self) -> Option<ExitStatus> {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                _ => break,
+            }
+        }
+        let _ = self.child.kill();
+        self.child.wait().ok()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stdin = None;
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+fn read_loop(mut r: BufReader<std::process::ChildStdout>, tx: &SyncSender<Msg>) {
+    let end = |err: IpcError| (!matches!(err, IpcError::Eof)).then_some(err);
+    if let Err(e) = ipc::read_header(&mut r) {
+        let _ = tx.send(Msg::End(end(e)));
+        return;
+    }
+    let mut batch = Vec::new();
+    loop {
+        match ipc::read_response(&mut r) {
+            Ok(resp) => {
+                let is_event = matches!(resp, Response::Event(_));
+                batch.push(resp);
+                if (!is_event || batch.len() >= BATCH)
+                    && tx.send(Msg::Batch(std::mem::take(&mut batch))).is_err()
+                {
+                    return;
+                }
+            }
+            Err(e) => {
+                if !batch.is_empty() && tx.send(Msg::Batch(batch)).is_err() {
+                    return;
+                }
+                let _ = tx.send(Msg::End(end(e)));
+                return;
+            }
+        }
+    }
+}
+
+fn classify_exit(status: Option<ExitStatus>) -> WorkerFailure {
+    let Some(status) = status else {
+        return WorkerFailure::new(IssueCode::WorkerCrashed, "the process could not be reaped");
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        // A failed allocation under the cap aborts the Rust worker with SIGABRT.
+        if status.signal() == Some(6) {
+            return WorkerFailure::new(
+                IssueCode::WorkerMemoryLimit,
+                "the process aborted (signal 6), the way it does when an allocation fails",
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        // Abort (fast fail), no memory and commitment limit: how a Job Object cap shows.
+        if matches!(
+            status.code().map(|c| c as u32),
+            Some(0xC000_0409 | 0xC000_0017 | 0xC000_012D)
+        ) {
+            return WorkerFailure::new(
+                IssueCode::WorkerMemoryLimit,
+                format!("the process ended with {status}, the way it does at its memory limit"),
+            );
+        }
+    }
+    WorkerFailure::new(
+        IssueCode::WorkerCrashed,
+        format!("the process ended: {status}"),
+    )
+}
+
+enum Step {
+    Continue,
+    Stop,
+}
+
+enum RunEnd {
+    /// The handler took a final response.
+    Stopped,
+    Cancelled,
+    Failed(WorkerFailure),
+}
+
+/// Runs one request in a fresh worker, feeding every response to `handle`.
+fn run(
+    cfg: &HostConfig,
+    req: &Request,
+    cancelled: &dyn Fn() -> bool,
+    mut handle: impl FnMut(Response) -> Result<Step, WorkerFailure>,
+) -> RunEnd {
+    let mut worker = match Worker::spawn(cfg) {
+        Ok(w) => w,
+        Err(f) => return RunEnd::Failed(f),
+    };
+    if let Err(e) = worker.send(req) {
+        return RunEnd::Failed(worker.diagnose(Some(e)));
+    }
+    let mut said_hello = false;
+    let mut cancel_sent: Option<Instant> = None;
+    loop {
+        let msg = worker.rx.recv_timeout(POLL);
+        match msg {
+            Ok(Msg::Batch(batch)) => {
+                for resp in batch {
+                    if !said_hello {
+                        said_hello = true;
+                        match resp {
+                            Response::Hello { parser_version, .. }
+                                if parser_version == PARSER_VERSION => {}
+                            other => {
+                                let _ = worker.child.kill();
+                                return RunEnd::Failed(WorkerFailure::new(
+                                    IssueCode::WorkerProtocol,
+                                    format!("unexpected first message: {}", describe(&other)),
+                                ));
+                            }
+                        }
+                        continue;
+                    }
+                    match handle(resp) {
+                        Ok(Step::Continue) => {}
+                        Ok(Step::Stop) => return RunEnd::Stopped,
+                        Err(f) => {
+                            let _ = worker.child.kill();
+                            return RunEnd::Failed(f);
+                        }
+                    }
+                }
+            }
+            Ok(Msg::End(err)) => {
+                return if cancel_sent.is_some() {
+                    RunEnd::Cancelled
+                } else {
+                    RunEnd::Failed(worker.diagnose(err))
+                };
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return RunEnd::Failed(worker.diagnose(None));
+            }
+        }
+        if cancelled() {
+            match cancel_sent {
+                None => {
+                    // A write error means the worker is already gone; the next read says so.
+                    let _ = worker.send_cancel();
+                    cancel_sent = Some(Instant::now());
+                }
+                Some(at) if at.elapsed() > CANCEL_GRACE => return RunEnd::Cancelled,
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+impl Worker {
+    fn send_cancel(&mut self) -> Result<(), IpcError> {
+        let stdin = self.stdin.as_mut().ok_or(IpcError::Eof)?;
+        ipc::write_request(stdin, &Request::Cancel)?;
+        stdin.flush()?;
+        Ok(())
+    }
+}
+
+fn describe(r: &Response) -> &'static str {
+    match r {
+        Response::Hello { .. } => "hello with another parser version",
+        Response::Started(_) => "started",
+        Response::Event(_) => "event",
+        Response::Progress(_) => "progress",
+        Response::Done { .. } => "done",
+        Response::SourceFailed(_) => "source failed",
+        Response::RawXmlOk(_) => "xml",
+        Response::RawXmlFailed(_) => "xml failed",
+    }
+}
+
+/// Parses `path` in a worker and streams its events to `sink`, like
+/// [`crate::evtx_source::ingest_path_fingerprinted`]. `tick` returning `false`, or `cancel`
+/// being set, stops the worker. A worker failure is not an `Err`: it yields a partial report
+/// holding the events received so far and one counted issue.
+pub fn parse_source(
+    cfg: &HostConfig,
+    path: &Path,
+    params: IngestParams,
+    cancel: &AtomicBool,
+    mut sink: impl FnMut(Event),
+    mut tick: impl FnMut(IngestTick) -> bool,
+) -> Result<(SourceReport, Fingerprint), SourceError> {
+    let stopped = Cell::new(false);
+    let started: Cell<Option<Fingerprint>> = Cell::new(None);
+    let events = Cell::new(0_u64);
+    let mut outcome: Option<Result<(SourceReport, Fingerprint), SourceError>> = None;
+    let request = Request::ParseSource {
+        path: path.to_path_buf(),
+        params,
+    };
+    let end = run(
+        cfg,
+        &request,
+        &|| cancel.load(Ordering::Relaxed) || stopped.get(),
+        |resp| {
+            match resp {
+                Response::Started(fp) => started.set(Some(fp)),
+                Response::Event(event) => {
+                    events.set(events.get() + 1);
+                    sink(*event);
+                }
+                Response::Progress(t) => {
+                    if !tick(t) {
+                        stopped.set(true);
+                    }
+                }
+                Response::Done {
+                    report,
+                    fingerprint,
+                } => {
+                    outcome = Some(Ok((*report, fingerprint)));
+                    return Ok(Step::Stop);
+                }
+                Response::SourceFailed(e) => {
+                    outcome = Some(Err(e));
+                    return Ok(Step::Stop);
+                }
+                other => {
+                    return Err(WorkerFailure::new(
+                        IssueCode::WorkerProtocol,
+                        format!("unexpected message while parsing: {}", describe(&other)),
+                    ));
+                }
+            }
+            Ok(Step::Continue)
+        },
+    );
+    match end {
+        RunEnd::Stopped => outcome.unwrap_or(Err(SourceError::Cancelled)),
+        RunEnd::Cancelled => Err(SourceError::Cancelled),
+        RunEnd::Failed(failure) => partial(path, started.take(), events.get(), &failure),
+    }
+}
+
+/// One partial source for a worker that failed: what arrived stays, the failure is counted.
+fn partial(
+    path: &Path,
+    started: Option<Fingerprint>,
+    events: u64,
+    failure: &WorkerFailure,
+) -> Result<(SourceReport, Fingerprint), SourceError> {
+    // Hashing is not parsing, so the host may do it when the worker died before it could say.
+    let fingerprint = match started {
+        Some(fp) => fp,
+        None => fingerprint_file(path).map_err(SourceError::from)?,
+    };
+    let mut issue_counts = std::collections::BTreeMap::new();
+    issue_counts.insert(failure.code, 1);
+    let report = SourceReport {
+        source_id: fingerprint.source_id(),
+        source_bytes: fingerprint.size,
+        records_ok: events,
+        records_skipped: 0,
+        chunks_ok: 0,
+        chunks_skipped: 0,
+        chunks_empty: 0,
+        issues: vec![RecordIssue {
+            severity: IssueSeverity::Fatal,
+            code: failure.code,
+            chunk_index: None,
+            event_record_id: None,
+            message: failure.message(),
+        }],
+        issue_counts,
+        status: SourceStatus::Partial,
+    };
+    Ok((report, fingerprint))
+}
+
+/// XML of one record, produced by a worker. A failure of the worker is
+/// [`RawXmlError::Worker`].
+pub fn raw_xml(
+    cfg: &HostConfig,
+    path: &Path,
+    locator: &Locator,
+    recorded: &Fingerprint,
+    check: SourceCheck,
+) -> Result<String, RawXmlError> {
+    let mut outcome: Option<Result<String, RawXmlError>> = None;
+    let request = Request::RawXml {
+        path: path.to_path_buf(),
+        locator: *locator,
+        recorded: recorded.clone(),
+        check,
+    };
+    let end = run(cfg, &request, &|| false, |resp| {
+        match resp {
+            Response::RawXmlOk(xml) => outcome = Some(Ok(xml)),
+            Response::RawXmlFailed(e) => outcome = Some(Err(e)),
+            other => {
+                return Err(WorkerFailure::new(
+                    IssueCode::WorkerProtocol,
+                    format!("unexpected message for Raw XML: {}", describe(&other)),
+                ));
+            }
+        }
+        Ok(Step::Stop)
+    });
+    let worker = |f: WorkerFailure| RawXmlError::Worker {
+        code: f.code,
+        detail: f.detail,
+    };
+    match end {
+        RunEnd::Stopped => outcome.unwrap_or_else(|| {
+            Err(worker(WorkerFailure::new(
+                IssueCode::WorkerProtocol,
+                "no answer",
+            )))
+        }),
+        RunEnd::Cancelled => Err(worker(WorkerFailure::new(
+            IssueCode::WorkerCrashed,
+            "cancelled",
+        ))),
+        RunEnd::Failed(f) => Err(worker(f)),
+    }
+}
