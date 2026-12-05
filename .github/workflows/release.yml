@@ -67,20 +67,21 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: nenrin-*
+          # Build artifacts only: `nenrin-*` would also fetch the earlier nenrin-SHA256SUMS on a re-run.
+          pattern: nenrin-x86_64-*
           path: dist
           merge-multiple: true
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
       - name: SHA256SUMS
-        run: |
-          cd dist
-          sha256sum -- * > SHA256SUMS
-          cat SHA256SUMS
+        run: scripts/release-sums.sh write dist
       - uses: actions/upload-artifact@v4
         with:
           name: nenrin-SHA256SUMS
           path: dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
   draft:
     # Tag pushes only. The one job with write access; creates a draft, never publishes.
@@ -94,13 +95,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
     steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
       - uses: actions/download-artifact@v4
         with:
           pattern: nenrin-*
           path: dist
           merge-multiple: true
       - name: Verify checksums
-        run: cd dist && sha256sum --check SHA256SUMS
+        run: scripts/release-sums.sh check dist
       - name: Create draft release
         run: |
           gh release create "$TAG" dist/* \
