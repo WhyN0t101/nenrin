@@ -171,3 +171,28 @@ Owner proposals judged by audit 6 (`AGENTS.md`, "TWEAK annotations"). All 17 lin
 - The first run after each GPUI build is slow (p95 47 ms, cause unknown).
 - Windows is covered only by CI; no manual Windows run yet.
 - Windows runner details in `docs/05-ci-windows.md` are unverified.
+
+## Audit 7: M2c (`5db40de`)
+
+Report: `docs/audits/audit-7-m2c.md`. Verdict: no blocker (0 major, 11 minor, 6 notes). Fix round: `docs/reports/m2c-fix-core.md`, `docs/reports/m2c-fix-app.md`; briefs `docs/briefs/m2c-fix-brief.md`. No `TWEAK:` lines existed at the audit.
+
+| Finding | Severity | Status |
+|---|---|---|
+| F1 filtering state stays on after an invalid form | minor | fixed (M2c fix round, `tracker.rs`); window check pending |
+| F2 a newer filter drops the old result but the old scan runs on | minor | open: next round |
+| F3 sibling group and computer-account event ids fall back to Target-then-Subject | minor | open: next round (ADR-032 table) |
+| F4 no truncated-file test for `raw_xml` | minor | fixed (M2c fix round) |
+| F5 unreadable source file shown as "not found" | minor | fixed (M2c fix round) |
+| F6 hash and read of a chosen file are two steps | minor | open: next round |
+| F7 typed time can overflow after the zone shift | minor | fixed (M2c fix round) |
+| F8 out-of-range time shows "unknown time" in the cell | minor | fixed (M2c fix round); window check pending; closes audit 5 item 6 for the cell |
+| F9 palette tokens unused | minor | fixed (M2c fix round) |
+| F10 `AGENTS.md` core row lacked `raw_xml` | minor | fixed (merge commit) |
+| F11 `docs/09` M2c status | minor | fixed (merge commit) |
+| N1 4648 Subject versus Target | note | open: one line in ADR-032, next round |
+| N2 zone shift saturates near 2262 | note | open: accepted display limit |
+| N3 zone toggle rescans with no time filter | note | open: next round |
+| N4 `chrono` approval record | note | closed: justification in commit `021123d` body, approval recorded in the app report |
+| N6 huge-range test fails by memory exhaustion | note | fixed (M2c fix round, `max` parameter) |
+
+Closed by M2c: audit 5 items 3 and 11a; T1, T5, T13, T16; F11 (audit 3) and audit 4 item 16; audit 5 item 6 (inspector and cell). Still open: A6-04, A6-07, P1-W1 numbers (window run).
