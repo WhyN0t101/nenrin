@@ -50,6 +50,11 @@ pub fn tint(severity: Severity, dark: bool) -> Hsla {
     color(hex(palette, severity, palette.muted))
 }
 
+/// Side of the severity shape in pixels.
+pub const MARKER_SHAPE_PX: f32 = 10.0;
+/// Gap between the shape and the word in pixels.
+pub const MARKER_GAP_PX: f32 = 6.0;
+
 /// Shape (10 px, vertically centred) followed by the word.
 pub fn marker(severity: Severity, cx: &App) -> impl IntoElement {
     let tint = tint(severity, Theme::global(cx).is_dark());
@@ -58,11 +63,11 @@ pub fn marker(severity: Severity, cx: &App) -> impl IntoElement {
     div()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(MARKER_GAP_PX))
         .child(
             svg()
                 .path(icon_path(severity))
-                .size(px(10.))
+                .size(px(MARKER_SHAPE_PX))
                 .flex_shrink_0()
                 .text_color(tint),
         )

@@ -622,7 +622,10 @@ mod tests {
         // Shape 10 px plus 6 px gap precede the word.
         let widest = severity::label(nenrin_core::model::Severity::Info);
         assert_eq!(widest, "Information");
-        let needed = 16.0 + widest.chars().count() as f32 * CHAR_ADVANCE + 2.0 * CELL_PADDING_X;
+        let needed = severity::MARKER_SHAPE_PX
+            + severity::MARKER_GAP_PX
+            + widest.chars().count() as f32 * CHAR_ADVANCE
+            + 2.0 * CELL_PADDING_X;
         assert!(needed <= SPECS[COL_LEVEL].width, "{needed}");
     }
 
