@@ -121,6 +121,8 @@ a need.
 Rule for promoting an item: a measured need (a budget missed) or a concrete
 requirement, recorded as an ADR amendment. Not because it is already designed.
 
+**Amendment (owner, 2026-12-05).** Item 5 is promoted in part: export of the current filtered set to CSV and JSONL with a manifest (NEN-027, first two stages) ships in the release round, after audit 7 F6 and before the light theme. The CLI, histogram, grouping and deep XML search stay deferred.
+
 ---
 
 ## 5. Status and milestones (updated 2026-12-03)
@@ -136,7 +138,7 @@ This table is the single place for the project's state. Each round has a brief i
 | Lean pass and test audit | Dead code and duplication cut; 10 weak or trivial tests removed, 13 rewritten to spec values; release binary 238 MB to 45 MB (ADR-033) | done (`0d0cd73`) |
 | P1 performance | Text search, EVTX parse speed, sort-flip selection, 5M memory, startup; measured before and after | done (audit 6, no blocker; text search 5M 1.1 s to 37 ms, flip in µs, 60 Hz at 1M (5M load-to-table unmeasured, P1-W1); `benchmarks/p1-*.md`) |
 | **M2c** | Filter bar (U3), user attribution (ADR-032), inspector with Raw XML (U4, U5), non-EVTX file keeps the previous state, Local time zone | done (audit 7 no blocker; window runs pending on workspace 3) |
-| v0.1 | Light theme pass (U6), platform checklists including a Windows run (U7), release workflow (tag, Linux and Windows builds, checksums, separate debug files), parser isolation decision for evidence use | planned |
+| **R1 (release)** | Parser worker (`nenrin-parser`, ADR-009), export C1+C2, audit 7 carry-over, light theme (U6), Windows run (U7), release workflow, tag. Brief `docs/briefs/r1-release-brief.md` | in progress |
 
 Gates that stay in force: filter p50 under 50 ms at 5M; frame interval within 1.5x the refresh interval with no dropped frames; peak RSS under 1.5 GiB at 5M; no panic on hostile input; evidence unchanged after every load.
 
