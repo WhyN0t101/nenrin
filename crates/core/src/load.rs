@@ -9,7 +9,8 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::evtx_source::{IngestParams, SourceError, ingest_path_with};
+use crate::evtx_source::{IngestParams, SourceError, ingest_path_fingerprinted};
+use crate::hash::Fingerprint;
 use crate::model::{RecordIssue, SourceReport};
 use crate::store::{Store, StoreBuilder, StoreError};
 
@@ -35,6 +36,8 @@ pub struct Loaded {
     pub store: Store,
     /// One per input path, in input order; index = `source_ix`.
     pub reports: Vec<SourceReport>,
+    /// Size, mtime and full SHA-256 of each input as recorded at ingest; same order as `reports`.
+    pub fingerprints: Vec<Fingerprint>,
     /// Stored issues of every report, in source order. Each report keeps at most
     /// [`crate::evtx_source::MAX_STORED_ISSUES`]; `issue_counts` there stays exact.
     pub issues: Vec<LoadIssue>,
@@ -90,6 +93,7 @@ pub fn load_evtx<P: AsRef<Path>>(
     };
     let mut builder = StoreBuilder::new();
     let mut reports = Vec::with_capacity(paths.len());
+    let mut fingerprints = Vec::with_capacity(paths.len());
     let mut issues = Vec::new();
 
     for (ix, path) in paths.iter().enumerate() {
@@ -104,7 +108,7 @@ pub fn load_evtx<P: AsRef<Path>>(
         let store_err: RefCell<Option<StoreError>> = RefCell::new(None);
         let base = totals;
         let events = Cell::new(base.events);
-        let report = ingest_path_with(
+        let report = ingest_path_fingerprinted(
             path,
             params,
             |event| {
@@ -132,7 +136,7 @@ pub fn load_evtx<P: AsRef<Path>>(
         if let Some(e) = store_err.into_inner() {
             return Err(e.into());
         }
-        let report = report.map_err(|source| match source {
+        let (report, fingerprint) = report.map_err(|source| match source {
             SourceError::Cancelled => LoadError::Cancelled,
             source => LoadError::Source {
                 source_ix,
@@ -149,6 +153,7 @@ pub fn load_evtx<P: AsRef<Path>>(
             issue: issue.clone(),
         }));
         reports.push(report);
+        fingerprints.push(fingerprint);
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(LoadError::Cancelled);
@@ -156,6 +161,7 @@ pub fn load_evtx<P: AsRef<Path>>(
     Ok(Loaded {
         store: builder.build(),
         reports,
+        fingerprints,
         issues,
     })
 }

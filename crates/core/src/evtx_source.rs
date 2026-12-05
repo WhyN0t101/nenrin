@@ -26,7 +26,7 @@ use evtx::err::EvtxError;
 use evtx::{EvtxChunkData, EvtxParser, EvtxRecord, HeaderFlags, ParserSettings};
 use serde_json::Value;
 
-use crate::hash::{EvidenceGuard, GuardError, HashError};
+use crate::hash::{EvidenceGuard, Fingerprint, GuardError, HashError};
 use crate::model::{
     Event, EventFlags, IssueCode, IssueSeverity, Locator, PARSER_VERSION, Provenance, RecordIssue,
     Severity, SourceReport, SourceStatus,
@@ -90,9 +90,20 @@ pub fn ingest_path(
 pub fn ingest_path_with(
     path: &Path,
     params: IngestParams,
+    sink: impl FnMut(Event),
+    tick: impl FnMut(IngestTick) -> bool,
+) -> Result<SourceReport, SourceError> {
+    ingest_path_fingerprinted(path, params, sink, tick).map(|(report, _)| report)
+}
+
+/// Like [`ingest_path_with`], and also returns the fingerprint (size, mtime, full SHA-256)
+/// recorded before parsing and confirmed unchanged after it.
+pub fn ingest_path_fingerprinted(
+    path: &Path,
+    params: IngestParams,
     mut sink: impl FnMut(Event),
     mut tick: impl FnMut(IngestTick) -> bool,
-) -> Result<SourceReport, SourceError> {
+) -> Result<(SourceReport, Fingerprint), SourceError> {
     let guard = EvidenceGuard::begin(path)?;
     let mut run = Run::new(guard.source_id(), guard.before().size, params);
     match EvtxParser::from_path(path).map(|p| p.with_configuration(parser_settings())) {
@@ -108,8 +119,8 @@ pub fn ingest_path_with(
     if run.cancelled {
         return Err(SourceError::Cancelled);
     }
-    guard.verify()?;
-    Ok(run.finish())
+    let fingerprint = guard.verify()?;
+    Ok((run.finish(), fingerprint))
 }
 
 /// Convenience wrapper that collects every event.
@@ -125,12 +136,12 @@ pub fn ingest_to_vec(
 /// Checksums are not enforced by the parser: a bad one would drop the whole chunk when
 /// loading it. `parse_chunk` checks them itself and warns instead. This must reach the parser
 /// through `with_configuration`; `chunk.parse` ignores the setting.
-fn parser_settings() -> ParserSettings {
+pub(crate) fn parser_settings() -> ParserSettings {
     ParserSettings::new().validate_checksums(false)
 }
 
-const FILE_HEADER_BYTES: u64 = 4096;
-const CHUNK_BYTES: u64 = 65_536;
+pub(crate) const FILE_HEADER_BYTES: u64 = 4096;
+pub(crate) const CHUNK_BYTES: u64 = 65_536;
 
 /// Mutable state of one ingest: counters, issues, and the guards that stop the walk.
 struct Run {
