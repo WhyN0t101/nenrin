@@ -140,6 +140,26 @@ impl Store {
         &self.order
     }
 
+    /// Each distinct channel with its row count, most rows first, ties by name.
+    pub fn channel_counts(&self) -> Vec<(&str, u64)> {
+        facet_counts(&self.channels, &self.channel)
+    }
+
+    /// Each distinct provider with its row count, most rows first, ties by name.
+    pub fn provider_counts(&self) -> Vec<(&str, u64)> {
+        facet_counts(&self.providers, &self.provider)
+    }
+
+    /// Each distinct computer with its row count, most rows first, ties by name.
+    pub fn host_counts(&self) -> Vec<(&str, u64)> {
+        facet_counts(&self.hosts, &self.host)
+    }
+
+    /// Each distinct user with its row count, most rows first, ties by name.
+    pub fn user_counts(&self) -> Vec<(&str, u64)> {
+        facet_counts(&self.users, &self.user)
+    }
+
     /// Borrowed view of one row, or `None` when `id` is out of range.
     pub fn row(&self, id: u32) -> Option<RowView<'_>> {
         ((id as usize) < self.len()).then_some(RowView { store: self, id })
@@ -156,6 +176,23 @@ impl Store {
         };
         self.arena.get(start..end).unwrap_or("")
     }
+}
+
+/// Counts the rows per interned id of `column` and names them; rows with no value are not counted.
+fn facet_counts<'a>(interner: &'a Interner, column: &[u32]) -> Vec<(&'a str, u64)> {
+    let mut counts = vec![0_u64; interner.len()];
+    for &id in column {
+        if let Some(slot) = counts.get_mut(id as usize) {
+            *slot += 1;
+        }
+    }
+    let mut out: Vec<(&str, u64)> = counts
+        .into_iter()
+        .enumerate()
+        .filter_map(|(id, n)| Some((interner.resolve(u32::try_from(id).ok()?)?, n)))
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    out
 }
 
 /// Borrowed view of one row; strings are returned as `&str`, owned only at the edge.

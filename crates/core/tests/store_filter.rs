@@ -37,6 +37,7 @@ fn naive_matches(e: &Event, f: &Filter) -> bool {
         && in_set(&f.channels, &e.channel)
         && in_set(&f.providers, &e.provider)
         && in_set(&f.hosts, &e.host)
+        && in_set(&f.users, &e.user)
         && (f.levels.is_empty() || e.level.is_some_and(|l| f.levels.contains(&l)))
         && f.text
             .as_deref()
@@ -89,6 +90,7 @@ fn random_filter(rng: &mut Rng) -> Filter {
         channels: subset(rng, &synth::CHANNELS),
         providers: subset(rng, &synth::PROVIDERS),
         hosts: subset(rng, &synth::HOSTS),
+        users: subset(rng, &["alice", "bob"]),
         levels: (0..rng.below(3))
             .map(|_| *rng.pick(&[0_u8, 1, 2, 3, 4, 5, 255, 9]))
             .collect(),
@@ -407,4 +409,66 @@ fn get_matches_the_naive_order_and_the_page_accessor() {
         undated_seen,
         "generator never produced a row without a time"
     );
+}
+
+#[test]
+fn user_filter_is_or_within_and_and_across_fields() {
+    let mut events = synth::events(0xABCD, 300);
+    for (i, e) in events.iter_mut().enumerate() {
+        e.user = match i % 4 {
+            0 => Some("alice".into()),
+            1 => Some("bob".into()),
+            2 => Some("carol".into()),
+            _ => None,
+        };
+        e.event_code = Some(if i % 2 == 0 { 4624 } else { 4625 });
+    }
+    let store = build(&events);
+    let ids = |f: &Filter| store.filter(f).ids(SortDir::Asc).len();
+    let users = |u: &[&str]| Filter {
+        users: u.iter().map(|s| s.to_string()).collect(),
+        ..Filter::default()
+    };
+    // Rows 0..300: 75 alice, 75 bob, 75 carol, 75 without a user.
+    assert_eq!(ids(&users(&["alice"])), 75);
+    assert_eq!(ids(&users(&["alice", "bob"])), 150);
+    assert_eq!(ids(&users(&["nobody"])), 0);
+    assert_eq!(ids(&users(&[])), 300);
+    // alice rows are i % 4 == 0, all even, so all have code 4624; bob rows are all odd.
+    let both = Filter {
+        event_codes: vec![4624],
+        ..users(&["alice", "bob"])
+    };
+    assert_eq!(ids(&both), 75);
+}
+
+#[test]
+fn facet_counts_list_each_value_with_its_rows() {
+    let mut events = synth::events(1, 6);
+    let set = [
+        ("a", "P1", "H1", "u1"),
+        ("b", "P2", "H1", "u2"),
+        ("b", "P2", "H1", "u2"),
+    ];
+    for (i, e) in events.iter_mut().enumerate() {
+        match set.get(i) {
+            Some(&(c, p, h, u)) => {
+                e.channel = Some(c.into());
+                e.provider = Some(p.into());
+                e.host = Some(h.into());
+                e.user = Some(u.into());
+            }
+            None => {
+                e.channel = None;
+                e.provider = None;
+                e.host = None;
+                e.user = None;
+            }
+        }
+    }
+    let s = build(&events);
+    assert_eq!(s.channel_counts(), vec![("b", 2), ("a", 1)]);
+    assert_eq!(s.provider_counts(), vec![("P2", 2), ("P1", 1)]);
+    assert_eq!(s.host_counts(), vec![("H1", 3)]);
+    assert_eq!(s.user_counts(), vec![("u2", 2), ("u1", 1)]);
 }

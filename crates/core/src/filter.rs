@@ -22,6 +22,7 @@ pub struct Filter {
     pub channels: Vec<String>,
     pub providers: Vec<String>,
     pub hosts: Vec<String>,
+    pub users: Vec<String>,
     pub levels: Vec<u8>,
     /// Case-insensitive substring of the message; empty means no constraint. Case-insensitive
     /// means simple Unicode lowercase per `char`, not full case folding: `ß` does not match
@@ -205,8 +206,9 @@ impl Store {
         let channels = compile(&filter.channels, &self.channels);
         let providers = compile(&filter.providers, &self.providers);
         let hosts = compile(&filter.hosts, &self.hosts);
+        let users = compile(&filter.users, &self.users);
         // A constrained field whose values are all unknown matches nothing.
-        if [&channels, &providers, &hosts]
+        if [&channels, &providers, &hosts, &users]
             .iter()
             .any(|c| c.as_ref().is_some_and(Vec::is_empty))
         {
@@ -234,6 +236,7 @@ impl Store {
             }) && accepts(&channels, at(&self.channel))
                 && accepts(&providers, at(&self.provider))
                 && accepts(&hosts, at(&self.host))
+                && accepts(&users, at(&self.user))
                 && levels
                     .as_ref()
                     .is_none_or(|l| self.level.get(i).is_some_and(|lv| l.contains(lv)))
