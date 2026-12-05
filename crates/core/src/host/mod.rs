@@ -212,6 +212,9 @@ impl Drop for Worker {
         self.stdin = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // The reader may be blocked sending into a full channel; with the receiver gone its
+        // send fails and it returns, so the join below cannot hang.
+        drop(std::mem::replace(&mut self.rx, sync_channel(0).1));
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
