@@ -41,9 +41,9 @@ pub enum SortDir {
 /// Matching row ids in ascending display order: known timestamps by time, then the rest by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterResult {
-    ids: Vec<u32>,
+    pub(crate) ids: Vec<u32>,
     /// `ids[..known]` have a known timestamp.
-    known: usize,
+    pub(crate) known: usize,
 }
 
 impl FilterResult {
