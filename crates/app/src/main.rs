@@ -16,6 +16,7 @@ mod severity;
 mod shell;
 mod table;
 mod theme;
+mod tracker;
 mod tz;
 
 use std::{

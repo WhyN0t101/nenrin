@@ -51,3 +51,5 @@ Build first: `export CARGO_TARGET_DIR="$HOME/.cache/nenrin-target"; cargo build 
 4. `--bench` first frame: `nenrin --bench --out /tmp/b62.txt /abs/tests/samples/security_big_sample.evtx` and the 17-file 1M set; read `load_to_table_s`, `table_to_first_frame_ms`, `frames`, `first_paint_s`.
 5. Local time: Ctrl+Shift+T on a loaded file; the header reads `Time (Local)`, times shift by the host offset, the inspector shows Local with the offset.
 6. Non-EVTX open: Ctrl+O a text file; the table and selection stay, the status bar says `is not a readable EVTX file`.
+7. Filter dimming clears after an invalid entry (audit 7 F1): load a file, enter a slow filter (text at 1M), then type a bad Event ID (`x`) before it ends; the table must return to full opacity and the status bar must not say "Filtering".
+8. Out-of-range row cell (audit 7 F8): a row whose time is out of range shows `out of range` in the Time column, and the inspector shows the raw FILETIME with the side (before 1677 or after 2262).

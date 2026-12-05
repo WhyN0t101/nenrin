@@ -21,10 +21,8 @@ pub struct Palette {
     pub selected: u32,
     pub line: u32,
     pub control_line: u32,
-    #[allow(dead_code, reason = "read by the M2c filter bar, not wired yet")]
     /// Underline of a filled filter field; non-text, so 3:1 on every surface.
     pub field_underline: u32,
-    #[allow(dead_code, reason = "read by the M2c filter bar, not wired yet")]
     /// Border of a field holding invalid input.
     pub error_border: u32,
     pub text: u32,
@@ -43,7 +41,6 @@ pub struct Palette {
 pub const AMBER: u32 = 0xe8b04b;
 /// Text on an amber fill.
 pub const ON_AMBER: u32 = 0x1c1814;
-#[allow(dead_code, reason = "read by the M2c filter bar, not wired yet")]
 /// Opacity of the table while a filter runs (UI plan section 4.2).
 pub const DIMMED_TABLE_OPACITY: f32 = 0.6;
 

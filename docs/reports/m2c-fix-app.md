@@ -1,0 +1,18 @@
+# M2c fix round: app report
+
+Branch `claude/m2c-app-838b38`, after merging `integrate/m2c` (f32730b). Items 2 to 7 of `docs/briefs/m2c-fix-brief.md`, one commit each. No window, no `hyprctl`, no dependency, no core file, no `TWEAK:` line. Break proofs ran as `cargo test --no-run` first, then the test under `ulimit -v 4000000; timeout 60` (the linker needs more than 4 GB, so the limit applies to the test run only).
+
+| Item | Commit subject | Test | Break proof (killed) |
+|------|----------------|------|----------------------|
+| F1 | FIX: clear the filtering state when the form turns invalid | `tracker::tests::invalid_input_after_a_slow_scan_clears_the_dimming`, `a_stale_result_does_not_clear_the_flag_of_a_newer_slow_scan`, `a_slow_mark_for_a_stale_request_is_ignored` | `invalid()` no longer clears: first test fails; stale-check moved after the clear: second test fails. The generation and `slow` flag moved from `shell.rs` into `FilterTracker` (`tracker.rs`) so the sequence is testable. |
+| F7 | FIX: reject typed times that overflow after the zone shift | `tz::tests::typed_time_past_the_i64_limit_after_the_zone_shift_is_rejected_not_wrapped` (`2262-04-11 23:00:00` at UTC-5 is `None`; `18:00:00` is `9_223_369_200_000_000_000`) | checked ops replaced by wrapping ops: fails. |
+| F8 | FIX: show out of range in the Time cell for an out-of-range instant | `data::tests::row_cells_show_the_store_fields_the_examiner_expects` (changed: row 1, status `OutOfRange`, now expects `out of range`; row 2 stays `unknown time`) | arm returns `unknown time`: fails. |
+| F9 | FIX: read the field underline, error border and dim tokens from the palette | `filterbar::tests::a_field_line_uses_the_palette_tokens_and_errors_win` | token replaced by `AMBER`: fails. The three `#[allow(dead_code)]` are gone; `theme.rs` values unchanged. Error border is drawn when a field has an error. |
+| N6 | TEST: bound the event id cap test with an internal max | `form::tests::a_huge_range_is_refused_before_it_allocates` (`max = 10`, `1-11`) | cap check replaced by `if false {`: fails by assertion in under a second, no memory growth. |
+| F5 | FIX: show an unreadable source file as a failure, not as missing | `rawxml::tests::an_unreadable_file_is_not_reported_as_missing` | `Io` mapped back to the moved state: fails. |
+
+Changed test: only the F8 expectation above (the audit names the wording).
+
+## Not verified
+
+Window behaviour of F1 and F8 and of the error border; both are added to the pending list in `docs/reports/m2c-app.md` (items 7 and 8). `FilterTracker` is tested as a unit; the shell wiring around it (debounce, spawned tasks) is not.

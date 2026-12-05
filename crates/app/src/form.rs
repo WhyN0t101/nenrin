@@ -55,6 +55,11 @@ const TIME_HINT: &str = "Use YYYY-MM-DD HH:MM:SS";
 
 /// Parses `4624, 4625 4688` and ranges such as `4720-4726` into event ids.
 pub fn parse_event_ids(text: &str) -> Result<Vec<u32>, String> {
+    parse_event_ids_capped(text, MAX_ID_RANGE)
+}
+
+/// [`parse_event_ids`] with the cap as a parameter, so the cap can be tested on a small value.
+fn parse_event_ids_capped(text: &str, max: u32) -> Result<Vec<u32>, String> {
     let mut ids = Vec::new();
     for token in text.split([',', ' ', '\t']).filter(|t| !t.is_empty()) {
         let bad = || format!("\u{201c}{token}\u{201d} is not an event id");
@@ -67,8 +72,8 @@ pub fn parse_event_ids(text: &str) -> Result<Vec<u32>, String> {
             return Err(format!("\u{201c}{token}\u{201d} runs backwards"));
         }
         let count = u64::from(high - low) + 1;
-        if ids.len() as u64 + count > u64::from(MAX_ID_RANGE) {
-            return Err(format!("too many ids (at most {MAX_ID_RANGE})"));
+        if ids.len() as u64 + count > u64::from(max) {
+            return Err(format!("too many ids (at most {max})"));
         }
         ids.extend(low..=high);
     }
@@ -225,7 +230,14 @@ mod tests {
 
     #[test]
     fn a_huge_range_is_refused_before_it_allocates() {
-        assert!(parse_event_ids("1-4000000000").is_err());
+        // Audit 7 N6: a small cap, so a broken check fails by assertion, not by memory.
+        assert!(parse_event_ids_capped("1-11", 10).is_err());
+        assert_eq!(parse_event_ids_capped("1-10", 10).map(|v| v.len()), Ok(10));
+        assert!(
+            parse_event_ids_capped("1-5 7-12", 10).is_err(),
+            "the cap counts all tokens"
+        );
+        // The public parse keeps the 10,000 cap.
         assert!(parse_event_ids("1-10001").is_err());
         assert_eq!(parse_event_ids("1-10000").map(|v| v.len()), Ok(10_000));
     }
