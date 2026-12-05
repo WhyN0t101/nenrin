@@ -350,3 +350,34 @@ fn worker_dies_with_a_killed_host() {
         !alive(pid)
     });
 }
+
+#[test]
+fn worker_exits_when_stdin_closes_even_if_it_is_blocked_writing() {
+    use std::process::{Command, Stdio};
+    let Some(big) = sample(BIG) else { return };
+    let mut worker = Command::new(env!("CARGO_BIN_EXE_nenrin-parser"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn worker");
+    {
+        let stdin = worker.stdin.as_mut().expect("stdin");
+        nenrin_core::ipc::write_header(stdin).expect("header");
+        nenrin_core::ipc::write_request(
+            stdin,
+            &nenrin_core::ipc::Request::ParseSource {
+                path: big,
+                params: IngestParams::default(),
+            },
+        )
+        .expect("request");
+    }
+    // Nobody reads stdout, so the worker fills the pipe and blocks writing. Closing stdin
+    // is the only signal it gets.
+    std::thread::sleep(Duration::from_millis(500));
+    drop(worker.stdin.take());
+    wait_until("the blocked worker to exit on stdin EOF", || {
+        worker.try_wait().expect("wait").is_some()
+    });
+    drop(worker.stdout.take());
+}
