@@ -8,7 +8,7 @@ use nenrin_core::{
     load::Loaded,
     model::Severity,
     store::RowView,
-    time::NS_PER_TICK,
+    time::{NS_PER_TICK, TsStatus},
 };
 
 use crate::{
@@ -18,6 +18,9 @@ use crate::{
 
 /// Shown in the Time column when the store holds no usable instant for the row (plan 3.2).
 pub const UNKNOWN_TIME: &str = "unknown time";
+
+/// Shown when the record held a time that does not fit the store's range (ADR-027).
+pub const OUT_OF_RANGE_TIME: &str = "out of range";
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 
@@ -131,10 +134,10 @@ fn account(user: Option<&str>, domain: Option<&str>) -> String {
 
 /// Converts one store row into the strings the table shows.
 fn row_text(view: &RowView<'_>, zone: &dyn OffsetProvider) -> Row {
-    let time = if view.ts_status().has_instant() {
-        format_instant(tz::to_wall_ns(view.ts_utc_ns(), zone))
-    } else {
-        UNKNOWN_TIME.to_string()
+    let time = match view.ts_status() {
+        status if status.has_instant() => format_instant(tz::to_wall_ns(view.ts_utc_ns(), zone)),
+        TsStatus::OutOfRange => OUT_OF_RANGE_TIME.to_string(),
+        _ => UNKNOWN_TIME.to_string(),
     };
     let log_always = view.level() == Some(0);
     Row {
@@ -230,7 +233,8 @@ mod tests {
         assert_eq!(ok.event_id, Some(4624));
         assert_eq!(ok.computer, "H");
         assert_eq!(ok.channel, "Security");
-        assert_eq!(data.row(1).expect("row 1").time, "unknown time");
+        // Audit 7 F8: an out-of-range time is named as such, not called unknown.
+        assert_eq!(data.row(1).expect("row 1").time, "out of range");
         assert_eq!(data.row(2).expect("row 2").time, "unknown time");
     }
 
