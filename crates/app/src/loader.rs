@@ -26,9 +26,8 @@ pub enum Finished {
     Died,
 }
 
-/// A running load. Poll [`LoadHandle::try_finish`]; drop does not stop the thread, [`cancel`] does.
-///
-/// [`cancel`]: LoadHandle::cancel
+/// A running load. Poll [`LoadHandle::try_finish`]; dropping the handle cancels the load, so a
+/// closed window does not leave the thread parsing (T13).
 pub struct LoadHandle {
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<Progress>>,
@@ -56,6 +55,12 @@ impl LoadHandle {
             // passing it off as a cancel.
             Err(mpsc::TryRecvError::Disconnected) => Some(Finished::Died),
         }
+    }
+}
+
+impl Drop for LoadHandle {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -130,6 +135,21 @@ mod tests {
         // Audit 5 finding 4: a crash must not look like the user's cancel.
         let handle = spawn_with(vec![], |_, _, _| panic!("loader bug"));
         assert!(matches!(wait(&handle), Finished::Died));
+    }
+
+    #[test]
+    fn dropping_the_handle_cancels_the_running_load() {
+        // T13: a closed window drops the handle; the loader must see the cancel flag.
+        let (seen_tx, seen) = mpsc::channel();
+        let handle = spawn_with(vec![], move |_, cancel, _| {
+            while !cancel.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let _ = seen_tx.send(());
+            Err(LoadError::Cancelled)
+        });
+        drop(handle);
+        assert!(seen.recv_timeout(Duration::from_secs(10)).is_ok());
     }
 
     #[test]
