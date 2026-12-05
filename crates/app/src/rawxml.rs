@@ -55,7 +55,7 @@ fn map_error(error: RawXmlError, expected: &Path) -> RawXml {
         expected: expected.to_path_buf(),
     };
     match error {
-        RawXmlError::FileMissing { .. } | RawXmlError::Io { .. } => moved(MovedReason::Missing),
+        RawXmlError::FileMissing { .. } => moved(MovedReason::Missing),
         RawXmlError::SizeChanged { .. } | RawXmlError::MtimeChanged { .. } => {
             moved(MovedReason::Changed)
         }
@@ -135,6 +135,20 @@ mod tests {
                 assert_eq!(expected, gone);
             }
             other => panic!("expected the moved state, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_file_is_not_reported_as_missing() {
+        // Audit 7 F5: permission denied means the file exists; say what the OS said.
+        let path = PathBuf::from("/evidence/security.evtx");
+        let error = RawXmlError::Io {
+            path: path.clone(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        match map_error(error, &path) {
+            RawXml::Failed(message) => assert!(message.contains("permission denied"), "{message}"),
+            other => panic!("expected a failure with the OS text, got {other:?}"),
         }
     }
 
