@@ -30,13 +30,68 @@ pub fn watchdog_fired() -> bool {
     WATCHDOG_FIRED.load(Ordering::Relaxed)
 }
 
+/// What has happened so far, so frames are only counted over the complete dataset. A file load
+/// has two milestones (the loader finished, the table over its result exists); the synthetic
+/// table has one. Pure state: the callers feed it events and instants.
+#[derive(Debug, Clone)]
+pub struct Sequence {
+    started: Instant,
+    expects_load: bool,
+    load_finished: Option<Instant>,
+    table_created: Option<Instant>,
+    first_frame: Option<Instant>,
+}
+
+impl Sequence {
+    pub fn new(started: Instant, expects_load: bool) -> Self {
+        Self {
+            started,
+            expects_load,
+            load_finished: None,
+            table_created: None,
+            first_frame: None,
+        }
+    }
+
+    pub fn load_finished(&mut self, at: Instant) {
+        self.load_finished.get_or_insert(at);
+    }
+
+    pub fn table_created(&mut self, at: Instant) {
+        self.table_created.get_or_insert(at);
+    }
+
+    /// Frames count only once the table exists and, for a file load, the load has finished.
+    pub fn counting(&self) -> bool {
+        self.table_created.is_some() && (!self.expects_load || self.load_finished.is_some())
+    }
+
+    /// A frame was drawn at `at`; true when it counts.
+    pub fn frame(&mut self, at: Instant) -> bool {
+        if !self.counting() {
+            return false;
+        }
+        self.first_frame.get_or_insert(at);
+        true
+    }
+
+    /// Process start to the complete dataset; for a synthetic table, to the table.
+    pub fn load_s(&self) -> Option<f64> {
+        let done = self.load_finished.or(self.table_created)?;
+        Some(done.saturating_duration_since(self.started).as_secs_f64())
+    }
+
+    /// Table creation to the first counted frame, in ms.
+    pub fn table_to_first_frame_ms(&self) -> Option<f64> {
+        let (table, frame) = (self.table_created?, self.first_frame?);
+        Some(frame.saturating_duration_since(table).as_secs_f64() * 1000.0)
+    }
+}
+
 /// Mutable benchmark state, shared between the frame callback and the watchdog.
 struct State {
     started: Instant,
-    /// When the table entity existed: for a file load, the end of the load (P1-W1).
-    table_ready: Instant,
-    /// Frame callbacks seen from the first one, warm-up included.
-    first_frame_at: Option<Instant>,
+    seq: Sequence,
     backend: &'static str,
     out: Option<PathBuf>,
     first_paint: Option<f64>,
@@ -53,14 +108,21 @@ pub fn start(
     window: AnyWindowHandle,
     table: Entity<TableState<TimelineDelegate>>,
     started: Instant,
+    loaded_at: Option<Instant>,
     backend: &'static str,
     out: Option<PathBuf>,
     cx: &mut App,
 ) {
+    // Only a table over the complete dataset reaches here (the caller waits for the load), and it
+    // was created in the same step as the load finished.
+    let mut seq = Sequence::new(started, loaded_at.is_some());
+    if let Some(at) = loaded_at {
+        seq.load_finished(at);
+    }
+    seq.table_created(loaded_at.unwrap_or_else(Instant::now));
     let state: Shared = Rc::new(RefCell::new(State {
         started,
-        table_ready: Instant::now(),
-        first_frame_at: None,
+        seq,
         backend,
         out,
         first_paint: None,
@@ -116,9 +178,11 @@ fn tick(window: &mut Window, table: Entity<TableState<TimelineDelegate>>, state:
 
 /// Records one frame; returns true once enough frames were measured.
 fn record(s: &mut State, now: Instant) -> bool {
+    if !s.seq.frame(now) {
+        return false;
+    }
     if s.first_paint.is_none() {
         s.first_paint = Some((now - s.started).as_secs_f64());
-        s.first_frame_at = Some(now);
     }
     if let Some(last) = s.last_frame {
         s.frames += 1;
@@ -146,8 +210,7 @@ fn proc_status_mib(field: &str) -> Option<f64> {
 
 /// Milliseconds from the table existing to the first frame that drew it; NaN before a frame.
 fn first_frame_ms(s: &State) -> f64 {
-    s.first_frame_at
-        .map_or(f64::NAN, |at| (at - s.table_ready).as_secs_f64() * 1000.0)
+    s.seq.table_to_first_frame_ms().unwrap_or(f64::NAN)
 }
 
 /// Formats the benchmark result as `key: value` lines.
@@ -161,8 +224,8 @@ fn report(s: &State) -> String {
     line("nenrin", nenrin_core::VERSION.to_string());
     line("backend", s.backend.to_string());
     line(
-        "load_to_table_s",
-        format!("{:.3}", (s.table_ready - s.started).as_secs_f64()),
+        "load_s",
+        format!("{:.3}", s.seq.load_s().unwrap_or(f64::NAN)),
     );
     line(
         "table_to_first_frame_ms",
@@ -214,8 +277,11 @@ mod tests {
     fn state() -> State {
         State {
             started: Instant::now(),
-            table_ready: Instant::now(),
-            first_frame_at: None,
+            seq: {
+                let mut seq = Sequence::new(Instant::now(), false);
+                seq.table_created(Instant::now());
+                seq
+            },
             backend: "test",
             out: None,
             first_paint: None,
@@ -250,19 +316,41 @@ mod tests {
     }
 
     #[test]
-    fn the_first_frame_is_timed_from_the_moment_the_table_existed() {
-        // P1-W1: load-to-table and table-to-first-frame are separate numbers.
-        let mut s = state();
+    fn frames_before_the_load_finished_are_not_counted_and_the_report_separates_the_times() {
+        // P1-W1 (window run): the bench started on a table that existed before the load ended and
+        // reported 0.164 s for a 1M load. Frames count only once the dataset is complete.
         let t0 = Instant::now();
-        s.started = t0;
-        s.table_ready = t0 + Duration::from_millis(2500);
-        record(&mut s, t0 + Duration::from_millis(2530));
-        assert_eq!(s.first_paint.map(|p| (p * 1000.0).round()), Some(2530.0));
-        assert_eq!(first_frame_ms(&s).round(), 30.0);
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut s = state();
+        s.seq = Sequence::new(t0, true);
+        s.seq.table_created(ms(100)); // a table exists, the loader is still running
+        assert!(!record(&mut s, ms(120)));
+        assert!(!record(&mut s, ms(140)));
+        assert_eq!((s.frames, s.first_paint), (0, None), "nothing counted yet");
+        s.seq.load_finished(ms(8000));
+        record(&mut s, ms(8030));
+        assert_eq!(s.seq.load_s(), Some(8.0));
+        assert_eq!(s.first_paint.map(|p| (p * 1000.0).round()), Some(8030.0));
+        // The first counted frame is timed from the table creation the report names.
+        assert_eq!(
+            s.seq.table_to_first_frame_ms().map(f64::round),
+            Some(7930.0)
+        );
         s.frame_ms = vec![16.0];
         let text = report(&s);
-        assert!(text.contains("load_to_table_s: 2.500"), "{text}");
-        assert!(text.contains("table_to_first_frame_ms: 30.0"), "{text}");
+        assert!(text.contains("load_s: 8.000"), "{text}");
+        assert!(text.contains("table_to_first_frame_ms: 7930.0"), "{text}");
+    }
+
+    #[test]
+    fn a_synthetic_table_counts_from_its_creation() {
+        let t0 = Instant::now();
+        let mut seq = Sequence::new(t0, false);
+        assert!(!seq.frame(t0), "no table yet");
+        seq.table_created(t0 + Duration::from_millis(50));
+        assert!(seq.frame(t0 + Duration::from_millis(80)));
+        assert_eq!(seq.load_s(), Some(0.05));
+        assert_eq!(seq.table_to_first_frame_ms().map(f64::round), Some(30.0));
     }
 
     #[test]
@@ -272,7 +360,7 @@ mod tests {
         let text = report(&s);
         for key in [
             "backend",
-            "load_to_table_s",
+            "load_s",
             "table_to_first_frame_ms",
             "first_paint_s",
             "frame_ms_p95",
