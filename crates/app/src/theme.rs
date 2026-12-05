@@ -30,6 +30,9 @@ pub struct Palette {
     pub muted: u32,
     /// Focus ring and accent text; amber on dark, dark brown on light.
     pub ring: u32,
+    /// Bar on the left edge of the selected row; non-text state marker, 3:1 on every surface.
+    #[allow(dead_code, reason = "read by table.rs once the app agent wires it")]
+    pub selection_bar: u32,
     pub critical: u32,
     pub error: u32,
     pub warning: u32,
@@ -61,6 +64,7 @@ pub const DARK: Palette = Palette {
     text2: 0xcdb089,
     muted: 0xb09f86,
     ring: AMBER,
+    selection_bar: AMBER,
     critical: 0xff7b6b,
     error: 0xf09a55,
     warning: 0xd9c25a,
@@ -85,6 +89,7 @@ pub const LIGHT: Palette = Palette {
     text2: 0x5a4630,
     muted: 0x6f5b40,
     ring: 0x7d4f12,
+    selection_bar: 0x7d4f12,
     critical: 0xb3261e,
     error: 0x964200,
     warning: 0x6e5600,
@@ -263,6 +268,20 @@ mod tests {
         for p in [&DARK, &LIGHT] {
             for bg in [p.base, p.chrome] {
                 assert!(contrast(p.ring, bg) >= 3.0, "{}", p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn ring_and_selection_bar_pass_3_on_every_surface_and_the_selected_row() {
+        for p in [&DARK, &LIGHT] {
+            let mut backgrounds = surfaces(p).to_vec();
+            backgrounds.push(p.selected);
+            for bg in backgrounds {
+                for (token, fg) in [("ring", p.ring), ("selection bar", p.selection_bar)] {
+                    let ratio = contrast(fg, bg);
+                    assert!(ratio >= 3.0, "{} {token} on {bg:06x}: {ratio:.2}", p.name);
+                }
             }
         }
     }
