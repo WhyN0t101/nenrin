@@ -112,7 +112,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let show_table = cli.synthetic || cli.bench;
+    // With files, `--bench` waits for the real table; a synthetic one would be measured instead.
+    let show_table = cli.synthetic || (cli.bench && cli.files.is_empty());
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
@@ -174,8 +175,22 @@ fn main() -> ExitCode {
                             .timer(Duration::from_millis(50))
                             .await;
                         let started_bench = cx.update(|cx| {
+                            if view.read(cx).load_failed() {
+                                eprintln!("nenrin: bench: the files did not load");
+                                cx.quit();
+                                return Some(());
+                            }
                             let table = view.read(cx).table(cx)?;
-                            bench::start(window, table, started, backend, out.clone(), cx);
+                            let loaded_at = view.read(cx).finished_load_at();
+                            bench::start(
+                                window,
+                                table,
+                                started,
+                                loaded_at,
+                                backend,
+                                out.clone(),
+                                cx,
+                            );
                             Some(())
                         });
                         if started_bench.is_some() {

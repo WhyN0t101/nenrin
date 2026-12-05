@@ -76,6 +76,7 @@ pub struct Shell {
     focus: FocusHandle,
     pub(crate) filter_bar: Entity<FilterBar>,
     zone: ZoneMode,
+    loaded_at: Option<Instant>,
     /// Bumped on every filter request; a result for an older number is dropped.
     filter: FilterTracker,
     /// A filter is running and has taken longer than [`SLOW_FILTER`].
@@ -110,6 +111,7 @@ impl Shell {
             focus,
             filter_bar,
             zone: ZoneMode::Utc,
+            loaded_at: None,
             filter: FilterTracker::default(),
             last_filter_ms: None,
             inspector_open: true,
@@ -127,6 +129,16 @@ impl Shell {
         let mut shell = Self::new(window, cx);
         shell.body = Body::Table(cx.new(|cx| Timeline::new(Source::Synthetic, window, cx)));
         shell
+    }
+
+    /// When the last load finished and its table was created; `None` for the synthetic table.
+    pub fn finished_load_at(&self) -> Option<Instant> {
+        self.loaded_at
+    }
+
+    /// True once a load ended without giving a dataset (error, rejection, panic).
+    pub fn load_failed(&self) -> bool {
+        self.loading.is_none() && self.dataset.is_none() && self.error.is_some()
     }
 
     /// The table entity, when the body is a table.
@@ -211,6 +223,7 @@ impl Shell {
         });
         self.body = Body::Table(timeline);
         self.dataset = Some(data);
+        self.loaded_at = Some(Instant::now());
         self.issues_open = false;
     }
 

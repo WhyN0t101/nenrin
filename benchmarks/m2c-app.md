@@ -15,4 +15,6 @@ Reading: within one run the three readings differ by 3 % at 1M; between two runs
 
 ## `--bench` first frame (P1-W1)
 
-Not measured: it needs a window. See "Pending window runs" in `docs/reports/m2c-app.md`. The report now prints `load_to_table_s` (process start to the table existing, which is the end of the load) and `table_to_first_frame_ms`, next to the existing `first_paint_s` and frame count.
+**Correction.** The first M2c bench reported `load_to_table_s` 0.164 s (1M set, 1,054,527 rows) and 0.438 s (62k file). Those numbers were wrong and must not be used. `--bench` created the synthetic 5,000,000-row table at start, and the bench started on it at the first 50 ms poll while the loader was still running, so `load_to_table_s` was only the time to that synthetic table and the 1200 frames were drawn over the synthetic rows, not the loaded data. The report line also claimed it measured "process start to the end of the load", which it did not. The library test `perf_load_to_dataset` (7.7 to 8.9 s at 1M, table above) is the load number that stands.
+
+Fixed in `FIX: bench waits for the complete dataset before measuring`: with files, `--bench` shows no synthetic table, starts only on the table built from the finished load, and prints `load_s` (process start to the complete dataset) and `table_to_first_frame_ms` next to `first_paint_s` and the frame count. A pure `Sequence` state (tests with literal values) refuses to count frames before the load finished. Not re-measured: it needs a window; the orchestrator runs it.
