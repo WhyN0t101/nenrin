@@ -55,20 +55,21 @@ impl FilterResult {
         self.rows(dir, 0..self.ids.len())
     }
 
+    /// Row id at display position `pos` for `dir`, or `None` past the end. Allocates nothing.
+    pub fn get(&self, dir: SortDir, pos: usize) -> Option<u32> {
+        let at = match dir {
+            SortDir::Desc if pos < self.known => self.known - 1 - pos,
+            _ => pos,
+        };
+        self.ids.get(at).copied()
+    }
+
     /// Page of ids at display positions `range` (clamped) for `dir`. Descending reverses only
     /// the known prefix; rows without a known timestamp stay last, in row order.
     pub fn rows(&self, dir: SortDir, range: Range<usize>) -> Vec<u32> {
         let end = range.end.min(self.ids.len());
         let start = range.start.min(end);
-        (start..end)
-            .filter_map(|pos| {
-                let at = match dir {
-                    SortDir::Desc if pos < self.known => self.known - 1 - pos,
-                    _ => pos,
-                };
-                self.ids.get(at).copied()
-            })
-            .collect()
+        (start..end).filter_map(|pos| self.get(dir, pos)).collect()
     }
 }
 

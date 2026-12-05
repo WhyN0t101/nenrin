@@ -380,3 +380,31 @@ fn position_of_matches_the_index_in_the_display_list() {
         }
     }
 }
+
+/// `get` is the allocation-free form of `rows`: same row at every position, `None` past the end.
+#[test]
+fn get_matches_the_naive_order_and_the_page_accessor() {
+    let events = synth::events(0xFACE, 600);
+    let store = build(&events);
+    let mut rng = Rng(0x5EED);
+    let mut undated_seen = false;
+    for round in 0..200 {
+        let f = random_filter(&mut rng);
+        let asc = naive_ids(&events, &f);
+        let desc = naive_desc(&events, &asc);
+        let got = store.filter(&f);
+        undated_seen |= asc.iter().any(|&r| undated(&events[r as usize]));
+        for (dir, expected) in [(SortDir::Asc, &asc), (SortDir::Desc, &desc)] {
+            for (pos, &row) in expected.iter().enumerate() {
+                assert_eq!(got.get(dir, pos), Some(row), "round {round} {dir:?} {pos}");
+                assert_eq!(got.rows(dir, pos..pos + 1), vec![row]);
+            }
+            assert_eq!(got.get(dir, expected.len()), None, "round {round} {dir:?}");
+            assert_eq!(got.get(dir, usize::MAX), None);
+        }
+    }
+    assert!(
+        undated_seen,
+        "generator never produced a row without a time"
+    );
+}
