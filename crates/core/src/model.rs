@@ -230,10 +230,46 @@ mod tests {
             IssueCode::WorkerNotFound.to_string(),
             "the parser program was not found or could not be started; the source was not read"
         );
-        assert_eq!(
-            IssueCode::ChunkInvalid.to_string(),
-            "a chunk could not be read and was skipped"
-        );
+        for (code, text) in [
+            (
+                IssueCode::ChunkInvalid,
+                "a chunk could not be read and was skipped",
+            ),
+            (
+                IssueCode::ChunkPanic,
+                "the parser failed on a chunk and the chunk was skipped",
+            ),
+            (
+                IssueCode::ChunkChecksum,
+                "a chunk checksum does not match; the chunk was still read",
+            ),
+            (
+                IssueCode::RecordInvalid,
+                "a record could not be parsed and was skipped",
+            ),
+            (
+                IssueCode::RecordUnexpectedShape,
+                "a record did not have the expected structure",
+            ),
+            (
+                IssueCode::TruncatedChunk,
+                "the file ends inside a chunk; the partial chunk was skipped",
+            ),
+            (
+                IssueCode::TruncatedFile,
+                "the file holds fewer chunks than its header declares",
+            ),
+            (
+                IssueCode::FileInvalid,
+                "the file could not be read as an event log",
+            ),
+            (
+                IssueCode::FileHeaderChecksum,
+                "the file header checksum does not match",
+            ),
+        ] {
+            assert_eq!(code.to_string(), text);
+        }
         assert_eq!(
             IssueCode::FileDirty.to_string(),
             "the log was not closed cleanly; records may be missing"
