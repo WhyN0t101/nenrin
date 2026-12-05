@@ -523,16 +523,17 @@ fn normalise(json: &Value, timestamp_ns: i128, provenance: Provenance) -> Option
         .and_then(scalar_u64)
         .and_then(|l| u8::try_from(l).ok());
     let data = event.get("EventData").or_else(|| user_data(event));
-    let (user, domain) = data.map(user_fields).unwrap_or_default();
+    let event_code = system
+        .get("EventID")
+        .and_then(scalar_u64)
+        .and_then(|c| u32::try_from(c).ok());
+    let (user, domain) = data.map(|d| user_fields(event_code, d)).unwrap_or_default();
     let ts_raw = timestamp_to_filetime(timestamp_ns);
     Some(Event {
         ts: filetime_to_instant(ts_raw),
         ts_raw,
         tz_offset_min: Some(0),
-        event_code: system
-            .get("EventID")
-            .and_then(scalar_u64)
-            .and_then(|c| u32::try_from(c).ok()),
+        event_code,
         provider: system
             .get("Provider")
             .and_then(|p| p.get("#attributes"))
@@ -605,17 +606,78 @@ fn informative(v: &Value) -> Option<String> {
     scalar_text(v).filter(|t| t != "-")
 }
 
-/// Account heuristic: the target account (who logged on) before the subject (who asked),
-/// then Sysmon's `DOMAIN\user`.
-fn user_fields(data: &Value) -> (Option<String>, Option<String>) {
+/// Which account of an event is `user` (ADR-032).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Actor {
+    /// The account that performed the action (`Subject*` fields).
+    Subject,
+    /// The account that logs on or off (`Target*` fields).
+    Target,
+}
+
+/// Per-event-id choice of account. Ids in the first group name the Target in the Windows
+/// definition as the account that logs on; the second group names the Subject as the actor,
+/// including group changes whose `TargetUserName` is the group. Written as literals so a
+/// reviewer can check each id against the Windows security event definitions.
+const ACTOR_BY_EVENT_ID: &[(u32, Actor)] = &[
+    (4624, Actor::Target),
+    (4625, Actor::Target),
+    (4634, Actor::Target),
+    (4647, Actor::Target),
+    (4648, Actor::Target),
+    (1102, Actor::Subject),
+    (4656, Actor::Subject),
+    (4657, Actor::Subject),
+    (4663, Actor::Subject),
+    (4672, Actor::Subject),
+    (4688, Actor::Subject),
+    (4689, Actor::Subject),
+    (4697, Actor::Subject),
+    (4698, Actor::Subject),
+    (4699, Actor::Subject),
+    (4702, Actor::Subject),
+    (4719, Actor::Subject),
+    (4720, Actor::Subject),
+    (4722, Actor::Subject),
+    (4723, Actor::Subject),
+    (4724, Actor::Subject),
+    (4725, Actor::Subject),
+    (4726, Actor::Subject),
+    (4728, Actor::Subject),
+    (4729, Actor::Subject),
+    (4732, Actor::Subject),
+    (4733, Actor::Subject),
+    (4738, Actor::Subject),
+    (4740, Actor::Subject),
+    (4756, Actor::Subject),
+    (4757, Actor::Subject),
+    (4767, Actor::Subject),
+];
+
+/// Account of the event as `(user, domain)`. Ids in [`ACTOR_BY_EVENT_ID`] use their listed
+/// account; other ids use the older heuristic (Target before Subject, then Sysmon's
+/// `DOMAIN\user`).
+fn user_fields(code: Option<u32>, data: &Value) -> (Option<String>, Option<String>) {
     let field = |key: &str| data.get(key).and_then(informative);
-    for (user_key, domain_key) in [
-        ("TargetUserName", "TargetDomainName"),
-        ("SubjectUserName", "SubjectDomainName"),
-    ] {
-        if let Some(user) = field(user_key) {
-            return (Some(user), field(domain_key));
-        }
+    let pair = |user_key: &str, domain_key: &str| {
+        field(user_key).map(|user| (Some(user), field(domain_key)))
+    };
+    let subject = || pair("SubjectUserName", "SubjectDomainName");
+    let target = || pair("TargetUserName", "TargetDomainName");
+    let actor = code.and_then(|c| {
+        ACTOR_BY_EVENT_ID
+            .iter()
+            .find_map(|&(id, actor)| (id == c).then_some(actor))
+    });
+    match actor {
+        // The target is the group for group changes, so a Subject id never falls back to it.
+        Some(Actor::Subject) => return subject().unwrap_or_default(),
+        // 4647 has no Target fields; the Subject is then the account that logged off.
+        Some(Actor::Target) => return target().or_else(subject).unwrap_or_default(),
+        None => {}
+    }
+    if let Some(found) = target().or_else(subject) {
+        return found;
     }
     match field("User") {
         Some(full) => match full.split_once('\\') {
@@ -784,5 +846,78 @@ mod tests {
             i64::try_from(ns).expect("fits")
         );
         assert_eq!(timestamp_to_filetime(i128::MIN), 0);
+    }
+
+    /// An event of `code` whose data names both a Subject (actor) and a Target.
+    fn account_event(code: u32) -> Event {
+        let j = json!({"Event": {
+            "System": {"EventID": code},
+            "EventData": {
+                "SubjectUserName": "actor", "SubjectDomainName": "ACTORDOM",
+                "TargetUserName": "target", "TargetDomainName": "TARGETDOM",
+                "MemberName": "member"}}});
+        normalise(&j, 0, prov()).expect("event")
+    }
+
+    macro_rules! actor_tests {
+        ($who:literal, $dom:literal; $($name:ident: $code:literal),+) => {$(
+            #[test]
+            fn $name() {
+                let e = account_event($code);
+                assert_eq!(e.user.as_deref(), Some($who), "user of {}", $code);
+                assert_eq!(e.domain.as_deref(), Some($dom), "domain of {}", $code);
+            }
+        )+};
+    }
+
+    // Windows event definitions: 4624/4625/4634/4648 name the logging-on account in
+    // `Target*`; every id below names who acted in `Subject*`.
+    actor_tests!("target", "TARGETDOM"; target_4624: 4624, target_4625: 4625,
+        target_4634: 4634, target_4647: 4647, target_4648: 4648);
+    actor_tests!("actor", "ACTORDOM"; subject_1102: 1102, subject_4656: 4656,
+        subject_4657: 4657, subject_4663: 4663, subject_4672: 4672, subject_4688: 4688,
+        subject_4689: 4689, subject_4697: 4697, subject_4698: 4698, subject_4699: 4699,
+        subject_4702: 4702, subject_4719: 4719, subject_4720: 4720, subject_4722: 4722,
+        subject_4723: 4723, subject_4724: 4724, subject_4725: 4725, subject_4726: 4726,
+        subject_4728: 4728, subject_4729: 4729, subject_4732: 4732, subject_4733: 4733,
+        subject_4738: 4738, subject_4740: 4740, subject_4756: 4756, subject_4757: 4757,
+        subject_4767: 4767);
+
+    #[test]
+    fn logoff_4647_has_only_subject_fields_and_uses_them() {
+        let j = json!({"Event": {"System": {"EventID": 4647},
+            "EventData": {"SubjectUserName": "alice", "SubjectDomainName": "CORP"}}});
+        let e = normalise(&j, 0, prov()).expect("event");
+        assert_eq!(e.user.as_deref(), Some("alice"));
+        assert_eq!(e.domain.as_deref(), Some("CORP"));
+    }
+
+    #[test]
+    fn group_change_puts_the_actor_in_user_and_the_member_in_the_message() {
+        let j = json!({"Event": {"System": {"EventID": 4732},
+            "EventData": {"MemberSid": "S-1-5-21-1", "TargetUserName": "Administrators",
+                "SubjectUserName": "admin", "SubjectDomainName": "CORP"}}});
+        let e = normalise(&j, 0, prov()).expect("event");
+        assert_eq!(e.user.as_deref(), Some("admin"));
+        assert!(e.message.contains("MemberSid=S-1-5-21-1"), "{}", e.message);
+    }
+
+    #[test]
+    fn subject_id_without_subject_fields_never_takes_the_group_as_user() {
+        let j = json!({"Event": {"System": {"EventID": 4728},
+            "EventData": {"TargetUserName": "Administrators"}}});
+        assert_eq!(normalise(&j, 0, prov()).expect("event").user, None);
+    }
+
+    #[test]
+    fn id_outside_the_table_keeps_the_target_then_subject_heuristic() {
+        let e = account_event(4768);
+        assert_eq!(e.user.as_deref(), Some("target"));
+        let j = json!({"Event": {"System": {"EventID": 4768},
+            "EventData": {"SubjectUserName": "actor"}}});
+        assert_eq!(
+            normalise(&j, 0, prov()).expect("event").user.as_deref(),
+            Some("actor")
+        );
     }
 }
