@@ -1,0 +1,28 @@
+# R1 audit 8b brief: worker, export, carry-over, light theme, release workflows
+
+Status: `integrate/r1` at `5193a5f` holds all R1 and R1b work. Rules in `AGENTS.md` apply. The audit is read-only for code: you change no file under `crates/`, `tests/`, `docs/`, `scripts/` or `.github/` except your own report. You open no window and run nothing on Windows or CI. A second auditor (8a) covers the histogram, brush, pivots and groups; do not duplicate it.
+
+## Goal
+
+Find defects, spec drift, weak tests and security holes in the R1 change before it goes to `main`. Judge against `docs/briefs/r1-release-brief.md`, ADR-009, ADR-018, ADR-025 (with amendment), ADR-027, ADR-028, ADR-032, ADR-033, NEN-027, `docs/09-review-and-v0.1-scope.md`. Diff base: `git diff 73384cf..HEAD` excluding the R1b files named in the 8a brief.
+
+## Checklist (cover each, report "nothing found" explicitly)
+
+1. **Worker isolation (ADR-009):** the UI process never parses untrusted bytes. Grep the app for `ParserMode::InProcess` (expected: none), for direct calls to `ingest`, `raw_xml`, `evtx` parsing in `crates/app`; Raw XML goes through the worker.
+2. **IPC hostile input:** truncated frame, oversize length, unknown request kind, version mismatch, worker that exits at once, worker that writes garbage, a frame that lies about a count. No panic, no unbounded allocation (`with_capacity` on untrusted counts), typed errors. Write at least three of your own hostile cases against the codec (outside the repo) and report.
+3. **Limits and lifecycle:** Linux `setrlimit` choice (data versus address space) and its effect; the Windows Job Object code by reading only (it cannot run here): limit flags, kill-on-close, handle lifetime, assignment race between spawn and assign, console flag. Dropping the host or load handle leaves no stray worker (test it on Linux: start a load, drop, check the process table by pid, not `pgrep -f`). Worker not found, worker killed, worker over the cap each give one partial source and a sentence.
+4. **`unsafe` inventory:** list every `unsafe` block by file and line; each has a `// SAFETY:` comment; the lint override is confined to one module.
+5. **Dependencies:** `Cargo.lock` diff against `73384cf` adds no crate beyond the two approved (`rustix` process feature, `windows-sys` Job Object features, versions already in the lock); `nenrin-core` and `nenrin-parser` have no GPUI dependency; `cargo-deny` is not installed locally, so say CI is the check.
+6. **Load gate:** re-measure on `security_big_sample.evtx` (62k) and the replicated 1M set, worker versus in-process, three readings, load average recorded (gate: 62k under 2 s; 1M at most 25 percent slower). Evidence is unchanged after load (SHA-256, size, mtime).
+7. **Export (ADR-018):** formula-injection prefixes (`=`, `+`, `-`, `@`, TAB, CR), control characters, quoting, UTF-8, unknown and out-of-range time rows, empty result; refuses output equal to an input or the manifest path; atomic temp-then-rename; cancel or failure leaves no partial file; never overwrites without the explicit parameter; the manifest is true (row count equals data rows, output SHA-256 equals the written file, sources, filter, sort, zone); `Dataset` retains the filter and sort so the export reproduces the visible view; the export reads no evidence file for writing.
+8. **Carry-over:** F2 (cancel really stops the old scan), F3 (ADR-032 table additions match the Microsoft definitions; name your independent source), F6 (hash and read on one handle; change between steps is detected), N1 (the ADR-032 line is correct), N3 (no rescan on zone toggle without a time range), T3 (issue text), the three window minors, A6-04 and A6-07 notes.
+9. **Light theme:** contrast tests use WCAG thresholds, selection bar token is used; no hard-coded colours bypass the palette.
+10. **Release workflows (read only):** `.github/workflows/release.yml` and `perf.yml`: permissions are read-only except the one draft-creating job; actions pinned like `ci.yml`; no third-party release action; the draft is never published; `workflow_dispatch` is a dry run; both binaries and `SHA256SUMS` and debug files are packaged; no secret use; script injection through `github.event` fields. Run `actionlint` and `shellcheck` if installed, otherwise say so. `docs/windows-run-checklist.md` is complete and each step has an expected result.
+11. **Tests:** each new logic path has a test that fails without it. Pick the 12 most important new tests (worker, IPC, limits, export, F6, F2), break the code under test under `ulimit -v` and `timeout`, confirm they fail, revert. Report any that still pass. Expected values must be literals from the spec.
+12. **Docs:** `AGENTS.md` layout table (parser crate, ipc, host, export), `docs/09` status table, ADR-025 amendment match the code.
+13. **TWEAK:** `grep -rn "TWEAK:" crates/`; report and judge each.
+14. **Ledger:** state which audit 7 items (F2, F3, F6, N1, N3, T3) and open items (A6-04, A6-07) are closed and which stay open, with evidence.
+
+## Method and output
+
+Run fmt, clippy `-D warnings` and `cargo test --workspace` with `export CARGO_TARGET_DIR="$HOME/.cache/nenrin-target"`. Hostile and break runs under `ulimit -v` and `timeout`; never wait with `pgrep -f`. Do not fix anything; for each finding give file and line, severity (blocker, major, minor, note), evidence and a suggested fix. Never claim a result you did not see; say what could not be verified (the Windows half is a pending CI run). Write `docs/audits/audit-8b-r1.md` and commit it to your own branch (`audit/r1`), nothing else. Findings table plus a verdict line: "no blocker" or the list of blockers. Reply with three lines plus the path. Do not end your turn while a build or test runs.
