@@ -131,6 +131,42 @@ pub enum IssueCode {
     FileDirty,
     /// File header checksum does not match; parsing continues.
     FileHeaderChecksum,
+    /// The worker process died or was killed unexpectedly; the source is partial.
+    WorkerCrashed,
+    /// The worker was stopped by its memory cap; the source is partial.
+    WorkerMemoryLimit,
+    /// The worker sent bytes the host could not understand; the source is partial.
+    WorkerProtocol,
+    /// The worker program could not be found or started; the source has no records.
+    WorkerNotFound,
+}
+
+impl std::fmt::Display for IssueCode {
+    /// Plain words for the analyst; the variant names are for machines.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ChunkInvalid => "a chunk could not be read and was skipped",
+            Self::ChunkPanic => "the parser failed on a chunk and the chunk was skipped",
+            Self::ChunkChecksum => "a chunk checksum does not match; the chunk was still read",
+            Self::RecordInvalid => "a record could not be parsed and was skipped",
+            Self::RecordUnexpectedShape => "a record did not have the expected structure",
+            Self::TruncatedChunk => "the file ends inside a chunk; the partial chunk was skipped",
+            Self::TruncatedFile => "the file holds fewer chunks than its header declares",
+            Self::FileInvalid => "the file could not be read as an event log",
+            Self::FileDirty => "the log was not closed cleanly; records may be missing",
+            Self::FileHeaderChecksum => "the file header checksum does not match",
+            Self::WorkerCrashed => "the parser process stopped unexpectedly; the source is partial",
+            Self::WorkerMemoryLimit => {
+                "the parser process hit its memory limit and was stopped; the source is partial"
+            }
+            Self::WorkerProtocol => {
+                "the parser process sent data that could not be understood; the source is partial"
+            }
+            Self::WorkerNotFound => {
+                "the parser program was not found or could not be started; the source was not read"
+            }
+        })
+    }
 }
 
 /// One parser issue, with the locator of the record or chunk it concerns.
@@ -175,6 +211,34 @@ pub struct SourceReport {
 mod tests {
     use super::*;
     use crate::time::filetime_to_instant;
+
+    #[test]
+    fn issue_codes_read_as_plain_words() {
+        assert_eq!(
+            IssueCode::WorkerCrashed.to_string(),
+            "the parser process stopped unexpectedly; the source is partial"
+        );
+        assert_eq!(
+            IssueCode::WorkerMemoryLimit.to_string(),
+            "the parser process hit its memory limit and was stopped; the source is partial"
+        );
+        assert_eq!(
+            IssueCode::WorkerProtocol.to_string(),
+            "the parser process sent data that could not be understood; the source is partial"
+        );
+        assert_eq!(
+            IssueCode::WorkerNotFound.to_string(),
+            "the parser program was not found or could not be started; the source was not read"
+        );
+        assert_eq!(
+            IssueCode::ChunkInvalid.to_string(),
+            "a chunk could not be read and was skipped"
+        );
+        assert_eq!(
+            IssueCode::FileDirty.to_string(),
+            "the log was not closed cleanly; records may be missing"
+        );
+    }
 
     #[test]
     fn severity_mapping() {

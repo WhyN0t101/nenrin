@@ -63,7 +63,7 @@ pub struct IngestTick {
 }
 
 /// Identity of one ingest, copied into every event's provenance.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IngestParams {
     pub source_ix: u16,
     pub ingest_run: u32,
@@ -101,10 +101,21 @@ pub fn ingest_path_with(
 pub fn ingest_path_fingerprinted(
     path: &Path,
     params: IngestParams,
+    sink: impl FnMut(Event),
+    tick: impl FnMut(IngestTick) -> bool,
+) -> Result<(SourceReport, Fingerprint), SourceError> {
+    ingest_guarded(EvidenceGuard::begin(path)?, path, params, sink, tick)
+}
+
+/// Like [`ingest_path_fingerprinted`] for a guard begun by the caller, so the caller can use
+/// the fingerprint (the worker sends it to the host) before the first chunk is parsed.
+pub fn ingest_guarded(
+    guard: EvidenceGuard,
+    path: &Path,
+    params: IngestParams,
     mut sink: impl FnMut(Event),
     mut tick: impl FnMut(IngestTick) -> bool,
 ) -> Result<(SourceReport, Fingerprint), SourceError> {
-    let guard = EvidenceGuard::begin(path)?;
     let mut run = Run::new(guard.source_id(), guard.before().size, params);
     match EvtxParser::from_path(path).map(|p| p.with_configuration(parser_settings())) {
         Ok(parser) => run.walk_chunks(parser, &mut sink, &mut tick),
