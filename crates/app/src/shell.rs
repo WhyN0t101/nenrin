@@ -430,7 +430,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let form = self.filter_bar.read(cx).form().clone();
-        let Some(next) = pivots::applied(&form, pivot, filter, self.zone) else {
+        let Some(next) = pivots::applied(&form, pivot, filter, tz::provider(self.zone)) else {
             return;
         };
         self.filter_bar

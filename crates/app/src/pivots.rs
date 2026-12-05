@@ -11,7 +11,7 @@ use crate::{
     data::Dataset,
     form::FilterForm,
     strip::range_texts,
-    tz::{self, ZoneMode},
+    tz::{self, OffsetProvider},
 };
 
 /// One button: its text, and the filter it applies or the reason it cannot.
@@ -95,7 +95,7 @@ pub fn applied(
     form: &FilterForm,
     pivot: Pivot,
     filter: &Filter,
-    zone: ZoneMode,
+    zone: &dyn OffsetProvider,
 ) -> Option<FilterForm> {
     let mut next = form.clone();
     match pivot {
@@ -111,7 +111,7 @@ pub fn applied(
                 .join(", ");
         }
         Pivot::TimeWindow => {
-            let (from, to) = range_texts(filter.time_range?, tz::provider(zone))?;
+            let (from, to) = range_texts(filter.time_range?, zone)?;
             next.from = from;
             next.to = to;
         }
@@ -174,6 +174,34 @@ mod tests {
     }
 
     #[test]
+    fn the_time_pivot_writes_the_fields_in_the_displayed_zone() {
+        // 06:55 to 07:05 UTC on 2024-03-10 is 01:55 EST to 03:05 EDT: the clocks jump at 07:00.
+        struct Eastern;
+        impl OffsetProvider for Eastern {
+            fn offset_secs(&self, utc_secs: i64) -> i32 {
+                if utc_secs >= 1_710_054_000 {
+                    -4 * 3600
+                } else {
+                    -5 * 3600
+                }
+            }
+        }
+        let data = dataset();
+        let time = &options(&data, 0).expect("row")[3];
+        let form = applied(
+            &FilterForm::default(),
+            time.pivot,
+            time.outcome.as_ref().expect("ok"),
+            &Eastern,
+        )
+        .expect("form");
+        assert_eq!(
+            (form.from.as_str(), form.to.as_str()),
+            ("2024-03-10 01:55:00", "2024-03-10 03:05:00")
+        );
+    }
+
+    #[test]
     fn a_pivot_replaces_only_the_fields_it_names() {
         let form = FilterForm {
             text: "logon".into(),
@@ -189,7 +217,7 @@ mod tests {
                 &form,
                 o.pivot,
                 o.outcome.as_ref().expect("ok"),
-                ZoneMode::Utc,
+                &crate::tz::Utc,
             )
             .expect("form")
         };
