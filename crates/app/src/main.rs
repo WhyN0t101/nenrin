@@ -5,12 +5,18 @@
 mod assets;
 mod bench;
 mod data;
+mod filterbar;
+mod form;
+mod inspector;
 mod loader;
+mod pane;
+mod rawxml;
 mod rows;
 mod severity;
 mod shell;
 mod table;
 mod theme;
+mod tz;
 
 use std::{
     ffi::OsString,
@@ -115,7 +121,11 @@ fn main() -> ExitCode {
             }
             theme::install(cx);
             table::bind_keys(cx);
-            cx.bind_keys([KeyBinding::new("ctrl-o", shell::OpenFiles, None)]);
+            cx.bind_keys([
+                KeyBinding::new("ctrl-o", shell::OpenFiles, None),
+                KeyBinding::new("ctrl-shift-t", shell::ToggleZone, None),
+                KeyBinding::new("f10", shell::ToggleInspector, None),
+            ]);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

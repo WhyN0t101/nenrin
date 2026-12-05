@@ -33,6 +33,10 @@ pub fn watchdog_fired() -> bool {
 /// Mutable benchmark state, shared between the frame callback and the watchdog.
 struct State {
     started: Instant,
+    /// When the table entity existed: for a file load, the end of the load (P1-W1).
+    table_ready: Instant,
+    /// Frame callbacks seen from the first one, warm-up included.
+    first_frame_at: Option<Instant>,
     backend: &'static str,
     out: Option<PathBuf>,
     first_paint: Option<f64>,
@@ -55,6 +59,8 @@ pub fn start(
 ) {
     let state: Shared = Rc::new(RefCell::new(State {
         started,
+        table_ready: Instant::now(),
+        first_frame_at: None,
         backend,
         out,
         first_paint: None,
@@ -112,6 +118,7 @@ fn tick(window: &mut Window, table: Entity<TableState<TimelineDelegate>>, state:
 fn record(s: &mut State, now: Instant) -> bool {
     if s.first_paint.is_none() {
         s.first_paint = Some((now - s.started).as_secs_f64());
+        s.first_frame_at = Some(now);
     }
     if let Some(last) = s.last_frame {
         s.frames += 1;
@@ -137,6 +144,12 @@ fn proc_status_mib(field: &str) -> Option<f64> {
     Some(kib / 1024.0)
 }
 
+/// Milliseconds from the table existing to the first frame that drew it; NaN before a frame.
+fn first_frame_ms(s: &State) -> f64 {
+    s.first_frame_at
+        .map_or(f64::NAN, |at| (at - s.table_ready).as_secs_f64() * 1000.0)
+}
+
 /// Formats the benchmark result as `key: value` lines.
 fn report(s: &State) -> String {
     let mut sorted = s.frame_ms.clone();
@@ -147,6 +160,14 @@ fn report(s: &State) -> String {
     };
     line("nenrin", nenrin_core::VERSION.to_string());
     line("backend", s.backend.to_string());
+    line(
+        "load_to_table_s",
+        format!("{:.3}", (s.table_ready - s.started).as_secs_f64()),
+    );
+    line(
+        "table_to_first_frame_ms",
+        format!("{:.1}", first_frame_ms(s)),
+    );
     line(
         "first_paint_s",
         format!("{:.3}", s.first_paint.unwrap_or(f64::NAN)),
@@ -193,6 +214,8 @@ mod tests {
     fn state() -> State {
         State {
             started: Instant::now(),
+            table_ready: Instant::now(),
+            first_frame_at: None,
             backend: "test",
             out: None,
             first_paint: None,
@@ -227,11 +250,34 @@ mod tests {
     }
 
     #[test]
+    fn the_first_frame_is_timed_from_the_moment_the_table_existed() {
+        // P1-W1: load-to-table and table-to-first-frame are separate numbers.
+        let mut s = state();
+        let t0 = Instant::now();
+        s.started = t0;
+        s.table_ready = t0 + Duration::from_millis(2500);
+        record(&mut s, t0 + Duration::from_millis(2530));
+        assert_eq!(s.first_paint.map(|p| (p * 1000.0).round()), Some(2530.0));
+        assert_eq!(first_frame_ms(&s).round(), 30.0);
+        s.frame_ms = vec![16.0];
+        let text = report(&s);
+        assert!(text.contains("load_to_table_s: 2.500"), "{text}");
+        assert!(text.contains("table_to_first_frame_ms: 30.0"), "{text}");
+    }
+
+    #[test]
     fn report_has_every_key() {
         let mut s = state();
         s.frame_ms = vec![16.6, 16.7];
         let text = report(&s);
-        for key in ["backend", "first_paint_s", "frame_ms_p95", "peak_rss_mib"] {
+        for key in [
+            "backend",
+            "load_to_table_s",
+            "table_to_first_frame_ms",
+            "first_paint_s",
+            "frame_ms_p95",
+            "peak_rss_mib",
+        ] {
             assert!(text.contains(key), "{key}");
         }
     }

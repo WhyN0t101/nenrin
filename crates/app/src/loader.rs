@@ -11,7 +11,10 @@ use std::{
     thread,
 };
 
-use nenrin_core::load::{LoadError, Loaded, Progress, load_evtx};
+use nenrin_core::{
+    load::{LoadError, Loaded, Progress, load_evtx},
+    model::SourceStatus,
+};
 
 use crate::data::Dataset;
 
@@ -22,17 +25,19 @@ pub enum Finished {
     Loaded(Arc<Dataset>),
     /// The loader returned an error; `LoadError::Cancelled` is the user's own cancel.
     Failed(LoadError),
+    /// Every file was unreadable as EVTX, so nothing was loaded; the text says why. The caller
+    /// keeps what is on screen (audit 5 item 3).
+    Rejected(String),
     /// The loader thread ended without a result, which means it panicked.
     Died,
 }
 
-/// A running load. Poll [`LoadHandle::try_finish`]; drop does not stop the thread, [`cancel`] does.
-///
-/// [`cancel`]: LoadHandle::cancel
+/// A running load. Poll [`LoadHandle::try_finish`]; dropping the handle cancels the load, so a
+/// closed window does not leave the thread parsing (T13).
 pub struct LoadHandle {
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<Progress>>,
-    result: mpsc::Receiver<Result<Arc<Dataset>, LoadError>>,
+    result: mpsc::Receiver<Result<Result<Arc<Dataset>, String>, LoadError>>,
 }
 
 impl LoadHandle {
@@ -49,7 +54,8 @@ impl LoadHandle {
     /// `Some` once the load ended, whatever the outcome.
     pub fn try_finish(&self) -> Option<Finished> {
         match self.result.try_recv() {
-            Ok(Ok(data)) => Some(Finished::Loaded(data)),
+            Ok(Ok(Ok(data))) => Some(Finished::Loaded(data)),
+            Ok(Ok(Err(reason))) => Some(Finished::Rejected(reason)),
             Ok(Err(error)) => Some(Finished::Failed(error)),
             Err(mpsc::TryRecvError::Empty) => None,
             // A sender dropped without sending: the thread panicked. Say so instead of
@@ -57,6 +63,34 @@ impl LoadHandle {
             Err(mpsc::TryRecvError::Disconnected) => Some(Finished::Died),
         }
     }
+}
+
+impl Drop for LoadHandle {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Why a load that produced no rows must not replace the current view: a file that is not
+/// EVTX comes back as `Ok` with a failed report and an empty store.
+fn rejection(loaded: &Loaded, paths: &[PathBuf]) -> Option<String> {
+    if !loaded.store.is_empty() {
+        return None;
+    }
+    let ix = loaded
+        .reports
+        .iter()
+        .position(|report| report.status == SourceStatus::Failed)?;
+    let name = paths
+        .get(ix)
+        .map_or_else(String::new, |path| crate::inspector::file_name(path));
+    let detail = loaded
+        .issues
+        .iter()
+        .find(|entry| usize::from(entry.source_ix) == ix)
+        .map(|entry| format!(": {}", entry.issue.message))
+        .unwrap_or_default();
+    Some(format!("{name} is not a readable EVTX file{detail}"))
 }
 
 /// Starts a load of `paths` on a background thread.
@@ -83,7 +117,10 @@ fn spawn_with(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = p;
         })
-        .map(|loaded| Arc::new(Dataset::new(loaded, paths)));
+        .map(|loaded| match rejection(&loaded, &paths) {
+            Some(reason) => Err(reason),
+            None => Ok(Arc::new(Dataset::new(loaded, paths))),
+        });
         // The receiver is gone when the window closed; nothing left to tell.
         let _ = tx.send(outcome);
     });
@@ -130,6 +167,48 @@ mod tests {
         // Audit 5 finding 4: a crash must not look like the user's cancel.
         let handle = spawn_with(vec![], |_, _, _| panic!("loader bug"));
         assert!(matches!(wait(&handle), Finished::Died));
+    }
+
+    #[test]
+    fn dropping_the_handle_cancels_the_running_load() {
+        // T13: a closed window drops the handle; the loader must see the cancel flag.
+        let (seen_tx, seen) = mpsc::channel();
+        let handle = spawn_with(vec![], move |_, cancel, _| {
+            while !cancel.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let _ = seen_tx.send(());
+            Err(LoadError::Cancelled)
+        });
+        drop(handle);
+        assert!(seen.recv_timeout(Duration::from_secs(10)).is_ok());
+    }
+
+    #[test]
+    fn a_file_that_is_not_evtx_is_rejected_so_the_view_stays() {
+        // Audit 5 item 3: the examiner's table must survive a mistaken open.
+        let junk = std::env::temp_dir().join(format!("nenrin-junk-{}.evtx", std::process::id()));
+        std::fs::write(&junk, b"not an evtx file").expect("temp file");
+        let outcome = wait(&spawn(vec![junk.clone()]));
+        let _ = std::fs::remove_file(&junk);
+        match outcome {
+            Finished::Rejected(reason) => {
+                assert!(reason.contains("is not a readable EVTX file"), "{reason}")
+            }
+            other => panic!("expected a rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_good_file_among_junk_still_loads() {
+        let junk = std::env::temp_dir().join(format!("nenrin-mixed-{}.evtx", std::process::id()));
+        std::fs::write(&junk, b"junk").expect("temp file");
+        let outcome = wait(&spawn(vec![
+            junk.clone(),
+            fixture("new-user-security.evtx"),
+        ]));
+        let _ = std::fs::remove_file(&junk);
+        assert!(matches!(outcome, Finished::Loaded(_)), "{outcome:?}");
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::{rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Edges, Entity, FontWeight,
+    App, AppContext as _, ClipboardItem, Context, Edges, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions,
     base::actions::{SelectDown, SelectFirst, SelectLast, SelectUp},
@@ -301,6 +301,29 @@ impl TimelineDelegate {
         Some(fresh)
     }
 
+    /// Store row id of the selected row; `None` for no selection or a synthetic row.
+    fn selected_row_id(&self) -> Option<u32> {
+        match self.source {
+            Source::Data(_) => self.selected_key.and_then(|key| u32::try_from(key).ok()),
+            Source::Synthetic => None,
+        }
+    }
+
+    /// Swaps the rows under the table (a new filter result or zone). The selected event stays
+    /// selected when the new result still holds it; otherwise the selection is dropped.
+    fn replace_source(&mut self, source: Source) {
+        self.source = source;
+        self.cached = None;
+        let moved = self
+            .selected_key
+            .and_then(|key| self.source.position_of(key, self.dir));
+        self.selected = moved;
+        if moved.is_none() {
+            self.selected_key = None;
+        }
+        self.reselect = moved;
+    }
+
     /// Records the display position and the stable key of the selected row.
     fn select(&mut self, display_ix: usize) {
         self.selected = Some(display_ix);
@@ -320,6 +343,17 @@ impl TimelineDelegate {
             .and_then(|key| self.source.position_of(key, dir));
         self.selected = moved;
         self.reselect = moved;
+    }
+
+    /// Column title; the Time column names the zone it shows.
+    fn header_text(&self, col_ix: usize) -> String {
+        if col_ix != COL_TIME {
+            return SPECS[col_ix].name.to_string();
+        }
+        match &self.source {
+            Source::Data(data) => format!("Time ({})", data.zone().label()),
+            Source::Synthetic => SPECS[COL_TIME].name.to_string(),
+        }
     }
 
     /// Cell text and its tooltip, if any.
@@ -381,7 +415,7 @@ impl TableDelegate for TimelineDelegate {
             .w_full()
             .text_size(px(HEADER_TEXT_SIZE))
             .font_weight(FontWeight::MEDIUM)
-            .child(SPECS[col_ix].name)
+            .child(self.header_text(col_ix))
     }
 
     /// Row container; the selected row gets the amber bar.
@@ -472,11 +506,19 @@ fn refresh_header(
     });
 }
 
+/// Told to the shell so the inspector follows the selection.
+pub enum TimelineEvent {
+    /// The selected store row id, or `None` when the selection was cleared.
+    Selected(Option<u32>),
+}
+
 /// The table plus the actions that act on its selection.
 pub struct Timeline {
     table: Entity<TableState<TimelineDelegate>>,
     _subscriptions: [Subscription; 3],
 }
+
+impl EventEmitter<TimelineEvent> for Timeline {}
 
 impl Timeline {
     /// Creates the table, subscribes to selection/width events, and keeps the header range fresh.
@@ -487,7 +529,7 @@ impl Timeline {
                 .cell_selectable(false)
         });
         let subscription = cx.subscribe(&table, |this, _, event: &TableEvent, cx| {
-            this.table.update(cx, |table, cx| {
+            let selected = this.table.update(cx, |table, cx| {
                 let delegate = table.delegate_mut();
                 match event {
                     TableEvent::SelectRow(ix) => delegate.select(*ix),
@@ -497,11 +539,17 @@ impl Timeline {
                     }
                     TableEvent::ColumnWidthsChanged(widths) => {
                         delegate.widths = widths.iter().map(|w| f32::from(*w)).collect();
+                        cx.notify();
+                        return None;
                     }
-                    _ => return,
+                    _ => return None,
                 }
                 cx.notify();
+                Some(delegate.selected_row_id())
             });
+            if let Some(id) = selected {
+                cx.emit(TimelineEvent::Selected(id));
+            }
         });
         // A sort flip happens inside the table's own update, which cannot move the table's
         // selection; this runs once that update has finished.
@@ -532,6 +580,21 @@ impl Timeline {
     /// The underlying table entity.
     pub fn table(&self) -> &Entity<TableState<TimelineDelegate>> {
         &self.table
+    }
+
+    /// Shows new rows; keeps the selection and scroll position where the event still exists.
+    pub fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| {
+            let delegate = table.delegate_mut();
+            delegate.replace_source(source);
+            // A kept selection is re-applied by the `follow` observer; otherwise start at the top.
+            if delegate.reselect.is_none() {
+                table.clear_selection(cx);
+                table.scroll_to_row(0, cx);
+            }
+            table.refresh(cx);
+            cx.notify();
+        });
     }
 
     /// Copies the selected row as TSV.
@@ -737,6 +800,50 @@ mod tests {
                 start.elapsed().as_secs_f64() * 1e6 / 2.0
             );
         }
+    }
+
+    #[test]
+    fn the_time_header_names_the_displayed_zone() {
+        use crate::tz::ZoneMode;
+        let data = Arc::new(crate::data::test_dataset(&[(100, TsStatus::Ok)]));
+        let utc = TimelineDelegate::new(Source::Data(data.clone()));
+        assert_eq!(utc.header_text(COL_TIME), "Time (UTC)");
+        let local = TimelineDelegate::new(Source::Data(Arc::new(data.with_zone(ZoneMode::Local))));
+        assert_eq!(local.header_text(COL_TIME), "Time (Local)");
+        assert_eq!(local.header_text(COL_LEVEL), "Level");
+    }
+
+    #[test]
+    fn a_new_result_keeps_the_selected_event_only_when_it_is_still_shown() {
+        // Plan 4.2: the selection survives a filter that still holds the event; otherwise it goes.
+        use nenrin_core::filter::Filter;
+        let data = Arc::new(crate::data::test_dataset(&[
+            (100, TsStatus::Ok),
+            (200, TsStatus::Ok),
+            (300, TsStatus::Ok),
+        ]));
+        let mut delegate = TimelineDelegate::new(Source::Data(data.clone()));
+        delegate.select(1); // row id 1, time 200
+        let keep = Filter {
+            time_range: Some((200, 300)),
+            ..Filter::default()
+        };
+        let kept = Arc::new(data.with_result(data.loaded.store.filter(&keep)));
+        delegate.replace_source(Source::Data(kept));
+        assert_eq!(delegate.selected_row_id(), Some(1));
+        assert_eq!(
+            delegate.selected,
+            Some(0),
+            "row 1 is now the first shown row"
+        );
+        let drop = Filter {
+            time_range: Some((300, 300)),
+            ..Filter::default()
+        };
+        let dropped = Arc::new(data.with_result(data.loaded.store.filter(&drop)));
+        delegate.replace_source(Source::Data(dropped));
+        assert_eq!(delegate.selected_row_id(), None);
+        assert_eq!(delegate.selected, None);
     }
 
     #[test]

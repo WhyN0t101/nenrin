@@ -9,7 +9,7 @@ disagree. Decisions are in `docs/06-decisions.md` (ADR-001 to ADR-033).
 | Path | Job |
 |------|-----|
 | `crates/core` | `nenrin-core`: modules `time`, `hash`, `model`, `evtx_source`, `store` (columns, interners, time order), `filter`, `load` (several files into one store, cancel and progress). **Never depends on GPUI.** |
-| `crates/app` | `nenrin-app` (binary `nenrin`): GPUI front end: `shell.rs` (title bar, empty state, status bar), `theme.rs` (both palettes), `table.rs`, `severity.rs`, `assets.rs`, `rows.rs` (synthetic rows), `data.rs` (store rows to table text), `loader.rs` (background load through the core loader), `bench.rs` (`--bench`); `assets/` holds fonts, logos, severity shapes |
+| `crates/app` | `nenrin-app` (binary `nenrin`): GPUI front end: `shell.rs` (title bar, empty state, status bar, filter and inspector orchestration), `filterbar.rs` (filter rows), `form.rs` (filter form to core `Filter`), `tz.rs` (UTC or local display zone), `inspector.rs` (Fields, Provenance, Raw XML state), `pane.rs` (inspector and empty-result views), `rawxml.rs` (Raw XML and file verification through core), `theme.rs` (both palettes), `table.rs`, `severity.rs`, `assets.rs`, `rows.rs` (synthetic rows), `data.rs` (store rows to table text), `loader.rs` (background load through the core loader), `bench.rs` (`--bench`); `assets/` holds fonts, logos, severity shapes |
 | `benchmarks/` | measured results and screenshots, one file per round |
 | `docs/reports/` | one report per agent per round (`<round>-<agent>.md`) |
 | `docs/design/` | approved UI design (`v0.1-ui.md`) |

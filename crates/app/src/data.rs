@@ -1,7 +1,7 @@
 //! A loaded set of EVTX files as the table sees it: the core store, its full-result order,
 //! and the text of one row. The synthetic rows of the spike stay in `rows.rs`.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use nenrin_core::{
     filter::{Filter, FilterResult, SortDir},
@@ -11,18 +11,23 @@ use nenrin_core::{
     time::NS_PER_TICK,
 };
 
-use crate::rows::{Row, format_utc};
+use crate::{
+    rows::{Row, format_utc},
+    tz::{self, OffsetProvider, ZoneMode},
+};
 
 /// Shown in the Time column when the store holds no usable instant for the row (plan 3.2).
 pub const UNKNOWN_TIME: &str = "unknown time";
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 
-/// A loaded store plus the identity filter result the table renders.
+/// A loaded store, one filter result over it, and the zone its times are shown in.
+/// Filtering or switching the zone builds a new `Dataset` that shares the store.
 pub struct Dataset {
-    pub loaded: Loaded,
+    pub loaded: Arc<Loaded>,
     pub paths: Vec<PathBuf>,
-    result: FilterResult,
+    result: Arc<FilterResult>,
+    zone: ZoneMode,
 }
 
 impl std::fmt::Debug for Dataset {
@@ -37,15 +42,41 @@ impl std::fmt::Debug for Dataset {
 impl Dataset {
     /// Builds the default (unfiltered) result and keeps the paths for the title bar.
     pub fn new(loaded: Loaded, paths: Vec<PathBuf>) -> Self {
-        let result = loaded.store.filter(&Filter::default());
+        let result = Arc::new(loaded.store.filter(&Filter::default()));
         Self {
-            loaded,
+            loaded: Arc::new(loaded),
             paths,
             result,
+            zone: ZoneMode::Utc,
         }
     }
 
-    /// Rows shown (all of them until the filter bar exists).
+    /// The same store under another filter result.
+    pub fn with_result(&self, result: FilterResult) -> Self {
+        Self {
+            loaded: self.loaded.clone(),
+            paths: self.paths.clone(),
+            result: Arc::new(result),
+            zone: self.zone,
+        }
+    }
+
+    /// The same store and result with times shown in `zone`.
+    pub fn with_zone(&self, zone: ZoneMode) -> Self {
+        Self {
+            loaded: self.loaded.clone(),
+            paths: self.paths.clone(),
+            result: self.result.clone(),
+            zone,
+        }
+    }
+
+    /// The zone the Time column shows.
+    pub fn zone(&self) -> ZoneMode {
+        self.zone
+    }
+
+    /// Rows the current filter shows.
     pub fn shown(&self) -> usize {
         self.result.count()
     }
@@ -57,7 +88,7 @@ impl Dataset {
 
     /// Store row id shown at display position `pos` for `dir`.
     pub fn id_at(&self, pos: usize, dir: SortDir) -> Option<u32> {
-        self.result.rows(dir, pos..pos + 1).first().copied()
+        self.result.get(dir, pos)
     }
 
     /// Display position of store row `id` for `dir`; binary search, no allocation.
@@ -67,7 +98,8 @@ impl Dataset {
 
     /// Converts store row `id` into the strings the table shows.
     pub fn row(&self, id: u32) -> Option<Row> {
-        self.loaded.store.row(id).map(|view| row_text(&view))
+        let view = self.loaded.store.row(id)?;
+        Some(row_text(&view, tz::provider(self.zone)))
     }
 
     /// Issues counted by the parser (exact), not the capped stored list.
@@ -98,9 +130,9 @@ fn account(user: Option<&str>, domain: Option<&str>) -> String {
 }
 
 /// Converts one store row into the strings the table shows.
-fn row_text(view: &RowView<'_>) -> Row {
+fn row_text(view: &RowView<'_>, zone: &dyn OffsetProvider) -> Row {
     let time = if view.ts_status().has_instant() {
-        format_instant(view.ts_utc_ns())
+        format_instant(tz::to_wall_ns(view.ts_utc_ns(), zone))
     } else {
         UNKNOWN_TIME.to_string()
     };
@@ -172,6 +204,7 @@ pub fn test_dataset_at_level(rows: &[(i64, nenrin_core::time::TsStatus)], level:
     let loaded = Loaded {
         store: builder.build(),
         reports: Vec::new(),
+        fingerprints: Vec::new(),
         issues: Vec::new(),
     };
     Dataset::new(loaded, Vec::new())
@@ -202,6 +235,28 @@ mod tests {
     }
 
     #[test]
+    fn the_time_cell_is_shifted_by_the_zone_offset_and_unknown_stays_unknown() {
+        use nenrin_core::time::TsStatus;
+        // 2024-01-01T00:00:00Z at UTC+02:00 reads 02:00:00 the same day (ADR-027: display only).
+        let data = test_dataset(&[
+            (1_704_067_200 * 1_000_000_000, TsStatus::Ok),
+            (0, TsStatus::Unknown),
+        ]);
+        let view = |id| data.loaded.store.row(id).expect("row");
+        let east = crate::tz::FixedOffset(2 * 3600);
+        assert_eq!(
+            row_text(&view(0), &east).time,
+            "2024-01-01 02:00:00.0000000"
+        );
+        assert_eq!(row_text(&view(1), &east).time, "unknown time");
+        assert_eq!(
+            view(0).ts_utc_ns(),
+            1_704_067_200 * 1_000_000_000,
+            "the stored value is untouched"
+        );
+    }
+
+    #[test]
     fn issue_total_sums_the_exact_counts_of_every_report() {
         use nenrin_core::model::{IssueCode, SourceReport, SourceStatus};
         let report = |counts: &[(IssueCode, u64)]| SourceReport {
@@ -217,12 +272,16 @@ mod tests {
             status: SourceStatus::Partial,
         };
         let mut data = test_dataset(&[]);
-        data.loaded.reports = vec![
+        let loaded = Arc::get_mut(&mut data.loaded).expect("unshared");
+        loaded.reports = vec![
             report(&[(IssueCode::ChunkInvalid, 2), (IssueCode::RecordInvalid, 3)]),
             report(&[(IssueCode::FileDirty, 1)]),
         ];
         assert_eq!(data.issue_total(), 6);
-        data.loaded.reports.clear();
+        Arc::get_mut(&mut data.loaded)
+            .expect("unshared")
+            .reports
+            .clear();
         assert_eq!(data.issue_total(), 0);
     }
 
