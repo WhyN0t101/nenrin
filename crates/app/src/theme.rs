@@ -31,7 +31,6 @@ pub struct Palette {
     /// Focus ring and accent text; amber on dark, dark brown on light.
     pub ring: u32,
     /// Bar on the left edge of the selected row; non-text state marker, 3:1 on every surface.
-    #[allow(dead_code, reason = "read by table.rs once the app agent wires it")]
     pub selection_bar: u32,
     pub critical: u32,
     pub error: u32,
