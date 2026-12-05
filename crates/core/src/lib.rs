@@ -14,11 +14,14 @@
 pub mod evtx_source;
 pub mod export;
 pub mod filter;
+pub mod group;
 pub mod hash;
+pub mod histogram;
 pub mod host;
 pub mod ipc;
 pub mod load;
 pub mod model;
+pub mod pivot;
 pub mod raw_xml;
 pub mod store;
 pub mod time;
