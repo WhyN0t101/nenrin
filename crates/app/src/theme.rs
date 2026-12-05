@@ -21,6 +21,12 @@ pub struct Palette {
     pub selected: u32,
     pub line: u32,
     pub control_line: u32,
+    #[allow(dead_code, reason = "read by the M2c filter bar, not wired yet")]
+    /// Underline of a filled filter field; non-text, so 3:1 on every surface.
+    pub field_underline: u32,
+    #[allow(dead_code, reason = "read by the M2c filter bar, not wired yet")]
+    /// Border of a field holding invalid input.
+    pub error_border: u32,
     pub text: u32,
     pub text2: u32,
     pub muted: u32,
@@ -37,6 +43,9 @@ pub struct Palette {
 pub const AMBER: u32 = 0xe8b04b;
 /// Text on an amber fill.
 pub const ON_AMBER: u32 = 0x1c1814;
+#[allow(dead_code, reason = "read by the M2c filter bar, not wired yet")]
+/// Opacity of the table while a filter runs (UI plan section 4.2).
+pub const DIMMED_TABLE_OPACITY: f32 = 0.6;
 
 pub const DARK: Palette = Palette {
     name: "Nenrin Dark",
@@ -48,7 +57,9 @@ pub const DARK: Palette = Palette {
     hover: 0x2a231c,
     selected: 0x43331d,
     line: 0x3b3228,
-    control_line: 0x7a6a53,
+    control_line: 0x908068,
+    field_underline: AMBER,
+    error_border: 0xff7b6b,
     text: 0xf3e7d1,
     text2: 0xcdb089,
     muted: 0xb09f86,
@@ -71,6 +82,8 @@ pub const LIGHT: Palette = Palette {
     selected: 0xf7e8c4,
     line: 0xd8c9ac,
     control_line: 0x8c775a,
+    field_underline: 0x7d4f12,
+    error_border: 0xb3261e,
     text: 0x2a2118,
     text2: 0x5a4630,
     muted: 0x6f5b40,
@@ -262,6 +275,30 @@ mod tests {
         for p in [&DARK, &LIGHT] {
             for bg in [p.base, p.chrome] {
                 assert!(contrast(p.control_line, bg) >= 3.0, "{}", p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn control_lines_pass_3_on_raised_hover_and_selected() {
+        for p in [&DARK, &LIGHT] {
+            for bg in [p.raised, p.hover, p.selected] {
+                let ratio = contrast(p.control_line, bg);
+                assert!(ratio >= 3.0, "{} {bg:06x}: {ratio:.2}", p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn field_underline_and_error_border_pass_3_on_every_surface() {
+        for p in [&DARK, &LIGHT] {
+            let mut backgrounds = surfaces(p).to_vec();
+            backgrounds.push(p.selected);
+            for bg in backgrounds {
+                for (token, fg) in [("underline", p.field_underline), ("error", p.error_border)] {
+                    let ratio = contrast(fg, bg);
+                    assert!(ratio >= 3.0, "{} {token} on {bg:06x}: {ratio:.2}", p.name);
+                }
             }
         }
     }
