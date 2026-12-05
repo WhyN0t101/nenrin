@@ -56,4 +56,4 @@ Files: `crates/app/src/theme.rs`, `docs/design/v0.1-ui.md`, `docs/reports/m2c-de
 
 ## Done when
 
-fmt, clippy `-D warnings` and tests pass; every new logic path has a test with a break proof; hostile-input paths (Raw XML source, bad file, bad chunk) have malformed-input tests; reports list commits with reasons, tests added, what was skipped and every pending window run; the layout table in `AGENTS.md` and `docs/09` section 5 are updated; a comprehensive audit judges every `TWEAK:` and finds no blocker; CI is green on the exact commit. After the merge, a private Windows test `.exe` is built as a CI artifact, not a release.
+fmt, clippy `-D warnings` and tests pass; every new logic path has a test with a break proof; hostile-input paths (Raw XML source, bad file, bad chunk) have malformed-input tests; reports list commits with reasons, tests added, what was skipped and every pending window run; the layout table in `AGENTS.md` and `docs/09` section 5 are updated; a comprehensive audit judges every `TWEAK:` and finds no blocker; CI is green on the exact commit. No Windows `.exe` is built or tested for M2c (owner, 2026-12-05: Windows waits for v0.1).
