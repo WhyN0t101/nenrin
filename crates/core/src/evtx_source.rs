@@ -248,9 +248,9 @@ impl Run {
         }
     }
 
+    /// Flags a partial last chunk and a header that promises more chunks than the file holds.
     /// The parser stops silently at a partial last chunk and at a file shorter than its
     /// header declares; both are data loss and must show.
-    /// Flags a partial last chunk and a header that promises more chunks than the file holds.
     fn check_truncation(&mut self, parser: &EvtxParser<std::fs::File>) {
         let body = self.source_bytes.saturating_sub(FILE_HEADER_BYTES);
         let whole = body / CHUNK_BYTES;

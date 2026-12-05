@@ -29,7 +29,6 @@ impl EventFlags {
     }
 }
 
-/// Normalised severity.
 /// Normalised severity shown in the table; the EVTX word is applied in the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[repr(u8)]

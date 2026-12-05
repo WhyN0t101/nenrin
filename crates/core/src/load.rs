@@ -13,7 +13,6 @@ use crate::evtx_source::{IngestParams, SourceError, ingest_path_with};
 use crate::model::{RecordIssue, SourceReport};
 use crate::store::{Store, StoreBuilder, StoreError};
 
-/// Running totals handed to the progress callback.
 /// Running totals for the status bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Progress {
@@ -23,7 +22,6 @@ pub struct Progress {
     pub issues: u64,
 }
 
-/// A parser issue with the source it came from.
 /// A stored parser issue tagged with its source index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadIssue {

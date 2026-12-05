@@ -46,7 +46,6 @@ impl Dataset {
     }
 
     /// Rows shown (all of them until the filter bar exists).
-    /// Rows shown (all of them until the filter bar exists).
     pub fn shown(&self) -> usize {
         self.result.count()
     }
@@ -57,14 +56,12 @@ impl Dataset {
     }
 
     /// Store row id shown at display position `pos` for `dir`.
-    /// Store row id shown at display position `pos` for `dir`.
     pub fn id_at(&self, pos: usize, dir: SortDir) -> Option<u32> {
         // TWEAK: `FilterResult::rows` allocates a Vec for the one-element range; a direct
         // accessor would remove this per-cell allocation.
         self.result.rows(dir, pos..pos + 1).first().copied()
     }
 
-    /// Display position of store row `id` for `dir`; binary search, no allocation.
     /// Display position of store row `id` for `dir`; binary search, no allocation.
     pub fn position_of(&self, id: u32, dir: SortDir) -> Option<usize> {
         self.loaded.store.position_of(&self.result, id, dir)
@@ -75,7 +72,6 @@ impl Dataset {
         self.loaded.store.row(id).map(|view| row_text(&view))
     }
 
-    /// Issues counted by the parser (exact), not the capped stored list.
     /// Issues counted by the parser (exact), not the capped stored list.
     pub fn issue_total(&self) -> u64 {
         self.loaded
@@ -93,7 +89,6 @@ pub fn format_instant(ns: i64) -> String {
     format_utc(secs, ticks as u32)
 }
 
-/// `DOMAIN\user`, or whichever half exists.
 /// Joins a domain and user as `DOMAIN\user`, or whichever half exists.
 fn account(user: Option<&str>, domain: Option<&str>) -> String {
     match (domain, user) {

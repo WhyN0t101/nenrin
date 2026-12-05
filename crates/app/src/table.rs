@@ -229,9 +229,8 @@ impl Source {
         }
     }
 
-    /// Stable key of the row shown at `pos`: the synthetic index or the store row id. It does
-    /// not change when the sort direction flips.
     /// Stable key of the row shown at `pos`: the synthetic index or the store row id.
+    /// It does not change when the sort direction flips.
     fn key_at(&self, pos: usize, dir: SortDir) -> Option<usize> {
         match self {
             Source::Synthetic => Some(source_index(pos, ROW_COUNT, dir == SortDir::Desc)),
@@ -475,7 +474,6 @@ fn refresh_header(
     });
 }
 
-/// The table plus the actions that act on its selection.
 /// The table plus the actions that act on its selection.
 pub struct Timeline {
     table: Entity<TableState<TimelineDelegate>>,

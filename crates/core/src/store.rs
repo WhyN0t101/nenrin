@@ -138,7 +138,6 @@ impl Store {
     }
 
     /// Row ids in ascending display order (known timestamps, then the rest in row order).
-    /// Row ids in ascending display order (known timestamps, then the rest in row order).
     pub fn order(&self) -> &[u32] {
         &self.order
     }
@@ -265,7 +264,6 @@ impl<'a> RowView<'a> {
     }
 }
 
-/// Appends events, then [`StoreBuilder::build`] sorts the time order once.
 /// Appends events, then [`StoreBuilder::build`] sorts the time order once.
 #[derive(Debug, Default)]
 pub struct StoreBuilder {
