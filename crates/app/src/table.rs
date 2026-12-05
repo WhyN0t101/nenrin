@@ -406,7 +406,7 @@ impl TableDelegate for TimelineDelegate {
         )
     }
 
-    /// One cell: severity marker for Level, text elsewhere, plus a tooltip when truncated.
+    /// One cell: severity marker for Level, text elsewhere, plus a tooltip when truncated or for level 0 (LogAlways).
     fn render_td(
         &mut self,
         row_ix: usize,
