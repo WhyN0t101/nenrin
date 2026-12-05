@@ -174,7 +174,9 @@ pub fn parse_wall_ns(text: &str) -> Option<i64> {
 pub fn parse_in_zone(text: &str, zone: &dyn OffsetProvider) -> Option<i64> {
     let wall = parse_wall_ns(text)?;
     let utc_secs = zone.utc_from_local(wall.div_euclid(NS_PER_SEC));
-    Some(utc_secs * NS_PER_SEC + wall.rem_euclid(NS_PER_SEC))
+    utc_secs
+        .checked_mul(NS_PER_SEC)?
+        .checked_add(wall.rem_euclid(NS_PER_SEC))
 }
 
 #[cfg(test)]
@@ -234,6 +236,17 @@ mod tests {
                 3600
             }
         }
+    }
+
+    #[test]
+    fn typed_time_past_the_i64_limit_after_the_zone_shift_is_rejected_not_wrapped() {
+        // Audit 7 F7. i64::MAX ns is 2262-04-11T23:47:16Z. 23:00 wall at UTC-5 is 04:00Z the
+        // next day, past the limit; 18:00 wall at UTC-5 is 23:00:00Z, inside it.
+        assert_eq!(parse_in_zone("2262-04-11 23:00:00", &Eastern2024), None);
+        assert_eq!(
+            parse_in_zone("2262-04-11 18:00:00", &Eastern2024),
+            Some(9_223_369_200_000_000_000)
+        );
     }
 
     #[test]
