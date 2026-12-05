@@ -196,3 +196,6 @@ Report: `docs/audits/audit-7-m2c.md`. Verdict: no blocker (0 major, 11 minor, 6 
 | N6 huge-range test fails by memory exhaustion | note | fixed (M2c fix round, `max` parameter) |
 
 Closed by M2c: audit 5 items 3 and 11a; T1, T5, T13, T16; F11 (audit 3) and audit 4 item 16; audit 5 item 6 (inspector and cell). Still open: A6-04, A6-07, P1-W1 numbers (window run).
+
+Window runs of M2c (`benchmarks/m2c-window.md`): three defects found and fixed (`0dfc87a`, `cb55df2`, `3efb396`); F1 and F8 verified in the window. New minor items for the next round: Provenance size line shows "(0 MB)" for small files; the locator label "record N" can be mistaken for `<EventRecordID>`; "Verify hash" on a missing file drops the expected path, size and SHA-256 from the pane. The P1 bench numbers (`benchmarks/p1-window.md`) for load and frames were taken with the synthetic-table bench and are not valid for real data; the corrected 1M load is 8.05 s and 62k is 0.60 s.
+
