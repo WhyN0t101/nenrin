@@ -472,3 +472,40 @@ fn facet_counts_list_each_value_with_its_rows() {
     assert_eq!(s.host_counts(), vec![("H1", 3)]);
     assert_eq!(s.user_counts(), vec![("u2", 2), ("u1", 1)]);
 }
+
+#[test]
+fn a_cancelled_scan_returns_at_once_and_an_uncancelled_one_matches_filter() {
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    let store = build(&synth::events(11, 1_000_000));
+    for filter in [
+        Filter {
+            text: Some("logon".into()),
+            ..Filter::default()
+        },
+        Filter {
+            channels: vec!["Security".into()],
+            ..Filter::default()
+        },
+    ] {
+        let started = Instant::now();
+        let full = store
+            .filter_cancellable(&filter, &AtomicBool::new(false))
+            .expect("not cancelled");
+        let full_time = started.elapsed();
+        assert_eq!(full, store.filter(&filter));
+        assert!(full.count() > 0);
+
+        let started = Instant::now();
+        let cancelled = store.filter_cancellable(&filter, &AtomicBool::new(true));
+        let cancelled_time = started.elapsed();
+        assert!(cancelled.is_none());
+        // Stated bound: a scan cancelled before it starts costs under 1 ms plus a tenth of the
+        // full scan; one over a million rows reads no candidate block at all.
+        assert!(
+            cancelled_time < Duration::from_millis(1) + full_time / 10,
+            "cancelled {cancelled_time:?}, full {full_time:?}"
+        );
+    }
+}

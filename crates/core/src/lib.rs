@@ -12,6 +12,7 @@
 )]
 
 pub mod evtx_source;
+pub mod export;
 pub mod filter;
 pub mod hash;
 pub mod host;
