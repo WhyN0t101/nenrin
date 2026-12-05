@@ -78,9 +78,7 @@ fn parse_within(cfg: HostConfig, path: PathBuf, limit: Duration) -> SourceReport
         );
         let _ = tx.send(result);
     });
-    let result = rx
-        .recv_timeout(limit)
-        .expect("the host returned in time");
+    let result = rx.recv_timeout(limit).expect("the host returned in time");
     result.expect("a partial report").0
 }
 
@@ -105,4 +103,17 @@ fn a_worker_that_breaks_protocol_and_then_floods_cannot_wedge_the_host() {
         report.issue_counts.get(&IssueCode::WorkerProtocol),
         Some(&1)
     );
+}
+
+#[test]
+fn a_hello_with_another_parser_version_is_a_protocol_error() {
+    let dir = scratch("version");
+    let worker = script(&dir, &stream(&[hello(PARSER_VERSION + 1)]), "sleep 60");
+    let report = parse_within(config(worker), input(&dir), Duration::from_secs(10));
+    assert_eq!(report.status, SourceStatus::Partial);
+    assert_eq!(
+        report.issue_counts.get(&IssueCode::WorkerProtocol),
+        Some(&1)
+    );
+    assert!(report.issues[0].message.contains("another parser version"));
 }
