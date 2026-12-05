@@ -38,18 +38,18 @@ pub trait OffsetProvider {
     /// UTC seconds for wall-clock seconds `local_secs`. In a repeated hour (clocks back) the
     /// earlier instant wins; in a skipped hour (clocks forward) the offset before the gap is used.
     fn utc_from_local(&self, local_secs: i64) -> i64 {
-        let guess = self.offset_secs(local_secs);
-        let first = local_secs - i64::from(guess);
-        let actual = self.offset_secs(first);
-        if actual == guess {
-            return first;
+        // A transition moves the offset by hours, so the offsets a day either side bracket it.
+        let before = self.offset_secs(local_secs - 86_400);
+        let after = self.offset_secs(local_secs + 86_400);
+        let valid = |offset: i32| {
+            let utc = local_secs - i64::from(offset);
+            (self.offset_secs(utc) == offset).then_some(utc)
+        };
+        match (valid(before), valid(after)) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(utc), None) | (None, Some(utc)) => utc,
+            (None, None) => local_secs - i64::from(before),
         }
-        let second = local_secs - i64::from(actual);
-        if self.offset_secs(second) == actual {
-            // Both offsets are valid in a repeated hour; the earlier instant has the larger offset.
-            return first.min(second);
-        }
-        first
     }
 }
 
@@ -71,6 +71,17 @@ impl OffsetProvider for SystemLocal {
             .timestamp_opt(utc_secs, 0)
             .single()
             .map_or(0, |t| t.offset().fix().local_minus_utc())
+    }
+}
+
+/// A constant offset, for tests of display code that must not depend on the host zone.
+#[cfg(test)]
+pub struct FixedOffset(pub i32);
+
+#[cfg(test)]
+impl OffsetProvider for FixedOffset {
+    fn offset_secs(&self, _: i64) -> i32 {
+        self.0
     }
 }
 
@@ -211,6 +222,32 @@ mod tests {
         let jul = parse_in_zone("2024-07-15 12:00:00", &Eastern2024).expect("valid");
         assert_eq!(jan, parse_wall_ns("2024-01-15 17:00:00").expect("valid"));
         assert_eq!(jul, parse_wall_ns("2024-07-15 16:00:00").expect("valid"));
+    }
+
+    /// Berlin 2024: UTC+2 from 2024-03-31T01:00Z to 2024-10-27T01:00Z, UTC+1 otherwise.
+    struct Berlin2024;
+    impl OffsetProvider for Berlin2024 {
+        fn offset_secs(&self, utc_secs: i64) -> i32 {
+            if (1_711_846_800..1_729_990_800).contains(&utc_secs) {
+                2 * 3600
+            } else {
+                3600
+            }
+        }
+    }
+
+    #[test]
+    fn a_repeated_hour_east_of_utc_also_resolves_to_the_earlier_instant() {
+        // 2024-10-27 02:30 happens twice in Berlin: 00:30Z (CEST) and 01:30Z (CET).
+        let ns = parse_in_zone("2024-10-27 02:30:00", &Berlin2024).expect("valid");
+        assert_eq!(ns, parse_wall_ns("2024-10-27 00:30:00").expect("valid"));
+    }
+
+    #[test]
+    fn a_skipped_hour_uses_the_offset_before_the_gap() {
+        // 2024-03-10 02:30 does not exist in US Eastern; read with the old offset (UTC-5).
+        let ns = parse_in_zone("2024-03-10 02:30:00", &Eastern2024).expect("valid");
+        assert_eq!(ns, parse_wall_ns("2024-03-10 07:30:00").expect("valid"));
     }
 
     #[test]

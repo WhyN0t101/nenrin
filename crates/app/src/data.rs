@@ -13,7 +13,7 @@ use nenrin_core::{
 
 use crate::{
     rows::{Row, format_utc},
-    tz::{self, ZoneMode},
+    tz::{self, OffsetProvider, ZoneMode},
 };
 
 /// Shown in the Time column when the store holds no usable instant for the row (plan 3.2).
@@ -99,7 +99,7 @@ impl Dataset {
     /// Converts store row `id` into the strings the table shows.
     pub fn row(&self, id: u32) -> Option<Row> {
         let view = self.loaded.store.row(id)?;
-        Some(row_text(&view, self.zone))
+        Some(row_text(&view, tz::provider(self.zone)))
     }
 
     /// Issues counted by the parser (exact), not the capped stored list.
@@ -130,9 +130,9 @@ fn account(user: Option<&str>, domain: Option<&str>) -> String {
 }
 
 /// Converts one store row into the strings the table shows.
-fn row_text(view: &RowView<'_>, zone: ZoneMode) -> Row {
+fn row_text(view: &RowView<'_>, zone: &dyn OffsetProvider) -> Row {
     let time = if view.ts_status().has_instant() {
-        format_instant(tz::to_wall_ns(view.ts_utc_ns(), tz::provider(zone)))
+        format_instant(tz::to_wall_ns(view.ts_utc_ns(), zone))
     } else {
         UNKNOWN_TIME.to_string()
     };
@@ -232,6 +232,28 @@ mod tests {
         assert_eq!(ok.channel, "Security");
         assert_eq!(data.row(1).expect("row 1").time, "unknown time");
         assert_eq!(data.row(2).expect("row 2").time, "unknown time");
+    }
+
+    #[test]
+    fn the_time_cell_is_shifted_by_the_zone_offset_and_unknown_stays_unknown() {
+        use nenrin_core::time::TsStatus;
+        // 2024-01-01T00:00:00Z at UTC+02:00 reads 02:00:00 the same day (ADR-027: display only).
+        let data = test_dataset(&[
+            (1_704_067_200 * 1_000_000_000, TsStatus::Ok),
+            (0, TsStatus::Unknown),
+        ]);
+        let view = |id| data.loaded.store.row(id).expect("row");
+        let east = crate::tz::FixedOffset(2 * 3600);
+        assert_eq!(
+            row_text(&view(0), &east).time,
+            "2024-01-01 02:00:00.0000000"
+        );
+        assert_eq!(row_text(&view(1), &east).time, "unknown time");
+        assert_eq!(
+            view(0).ts_utc_ns(),
+            1_704_067_200 * 1_000_000_000,
+            "the stored value is untouched"
+        );
     }
 
     #[test]
