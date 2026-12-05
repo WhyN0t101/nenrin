@@ -33,6 +33,7 @@ use crate::{
     inspector::RawXml,
     loader::{self, Finished, LoadHandle},
     table::{ROW_HEIGHT, Source, Timeline, TimelineDelegate, TimelineEvent},
+    tracker::FilterTracker,
     tz::{self, ZoneMode},
 };
 
@@ -76,9 +77,8 @@ pub struct Shell {
     pub(crate) filter_bar: Entity<FilterBar>,
     zone: ZoneMode,
     /// Bumped on every filter request; a result for an older number is dropped.
-    filter_gen: u64,
+    filter: FilterTracker,
     /// A filter is running and has taken longer than [`SLOW_FILTER`].
-    filtering: bool,
     last_filter_ms: Option<f64>,
     pub(crate) inspector_open: bool,
     pub(crate) tab: Tab,
@@ -110,8 +110,7 @@ impl Shell {
             focus,
             filter_bar,
             zone: ZoneMode::Utc,
-            filter_gen: 0,
-            filtering: false,
+            filter: FilterTracker::default(),
             last_filter_ms: None,
             inspector_open: true,
             tab: Tab::Fields,
@@ -197,8 +196,7 @@ impl Shell {
         });
         self._subscriptions.truncate(1);
         self._subscriptions.push(follow);
-        self.filter_gen += 1;
-        self.filtering = false;
+        self.filter.reset();
         self.last_filter_ms = None;
         self.selected = None;
         self.raw = RawXml::Idle;
@@ -214,17 +212,16 @@ impl Shell {
 
     /// Runs the filter now or after the typing debounce.
     fn request_filter(&mut self, debounce: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.filter_gen += 1;
-        let generation = self.filter_gen;
+        let generation = self.filter.request();
         if !debounce {
-            self.run_filter(window, cx);
+            self.run_filter(generation, window, cx);
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(TEXT_DEBOUNCE).await;
             let _ = this.update_in(cx, |shell, window, cx| {
-                if shell.filter_gen == generation {
-                    shell.run_filter(window, cx);
+                if shell.filter.is_current(generation) {
+                    shell.run_filter(generation, window, cx);
                 }
             });
         })
@@ -233,7 +230,7 @@ impl Shell {
 
     /// Converts the form and scans the store off the UI thread. A newer request makes this
     /// result stale; it is dropped when it arrives (the scan itself cannot be interrupted).
-    fn run_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_filter(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(data) = self.dataset.clone() else {
             return;
         };
@@ -243,12 +240,14 @@ impl Shell {
             Err(errors) => {
                 self.filter_bar
                     .update(cx, |bar, cx| bar.set_errors(errors, cx));
+                // No scan answers this request, so an earlier slow one must stop dimming (F1).
+                self.filter.invalid();
+                cx.notify();
                 return;
             }
         };
         self.filter_bar
             .update(cx, |bar, cx| bar.set_errors(Default::default(), cx));
-        let generation = self.filter_gen;
         let started = Instant::now();
         let loaded = data.loaded.clone();
         let scan = cx
@@ -257,20 +256,17 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SLOW_FILTER).await;
             let _ = this.update(cx, |shell, cx| {
-                if shell.filter_gen == generation && !shell.filtering {
-                    shell.filtering = true;
-                    cx.notify();
-                }
+                shell.filter.mark_slow(generation);
+                cx.notify();
             });
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             let result = scan.await;
             let _ = this.update_in(cx, |shell, _, cx| {
-                if shell.filter_gen != generation {
+                if !shell.filter.finish(generation) {
                     return;
                 }
-                shell.filtering = false;
                 shell.last_filter_ms = Some(started.elapsed().as_secs_f64() * 1e3);
                 shell.show_result(data.with_result(result), cx);
             });
@@ -662,7 +658,7 @@ impl Shell {
                 ));
             }
         };
-        let filter_note = match (self.filtering, self.last_filter_ms) {
+        let filter_note = match (self.filter.is_slow(), self.last_filter_ms) {
             (true, _) => " \u{b7} Filtering".to_string(),
             (false, Some(ms)) => format!(" \u{b7} filter {ms:.0} ms"),
             (false, None) => String::new(),
@@ -780,7 +776,7 @@ impl Shell {
             .flex_1()
             .h_full()
             .min_w_0()
-            .when(self.filtering, |this| this.opacity(0.6))
+            .when(self.filter.is_slow(), |this| this.opacity(0.6))
             .child(timeline)
             .when(no_rows, |this| this.child(self.empty_result(cx)));
         v_flex()
