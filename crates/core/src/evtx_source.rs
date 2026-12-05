@@ -685,8 +685,21 @@ const ACTOR_BY_EVENT_ID: &[(u32, Actor)] = &[
     (4733, Actor::Subject),
     (4738, Actor::Subject),
     (4740, Actor::Subject),
+    (4727, Actor::Subject),
+    (4730, Actor::Subject),
+    (4731, Actor::Subject),
+    (4734, Actor::Subject),
+    (4735, Actor::Subject),
+    (4737, Actor::Subject),
+    (4741, Actor::Subject),
+    (4742, Actor::Subject),
+    (4743, Actor::Subject),
+    (4754, Actor::Subject),
+    (4755, Actor::Subject),
     (4756, Actor::Subject),
     (4757, Actor::Subject),
+    (4758, Actor::Subject),
+    (4759, Actor::Subject),
     (4767, Actor::Subject),
 ];
 
@@ -917,7 +930,10 @@ mod tests {
         subject_4723: 4723, subject_4724: 4724, subject_4725: 4725, subject_4726: 4726,
         subject_4728: 4728, subject_4729: 4729, subject_4732: 4732, subject_4733: 4733,
         subject_4738: 4738, subject_4740: 4740, subject_4756: 4756, subject_4757: 4757,
-        subject_4767: 4767);
+        subject_4767: 4767, subject_4727: 4727, subject_4730: 4730, subject_4731: 4731,
+        subject_4734: 4734, subject_4735: 4735, subject_4737: 4737, subject_4741: 4741,
+        subject_4742: 4742, subject_4743: 4743, subject_4754: 4754, subject_4755: 4755,
+        subject_4758: 4758, subject_4759: 4759);
 
     #[test]
     fn logoff_4647_has_only_subject_fields_and_uses_them() {

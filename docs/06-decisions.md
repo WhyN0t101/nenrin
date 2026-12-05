@@ -699,6 +699,8 @@ forbid use.
 
 **Reopen if.** Examiners need both actor and target as separate filterable fields; then add a second column instead of overloading `user`.
 
+**Note (R1, audit 7 N1).** For 4648 (logon with explicit credentials) `user` is the Target, the account whose credentials were used, as decided above; the Subject, the account that used them, is in the message. The owner's decision stands; no behaviour changes.
+
 ---
 
 ## ADR-033 — Release debug information
