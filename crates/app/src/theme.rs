@@ -38,6 +38,30 @@ pub struct Palette {
     pub warning: u32,
     pub information: u32,
     pub verbose: u32,
+    /// Histogram strip bar; non-text, 3:1 on every surface and on the brush fill.
+    #[allow(dead_code, reason = "read by the strip once the app agent wires it")]
+    pub strip_bar: u32,
+    /// Fill behind the brushed range of the strip.
+    #[allow(dead_code, reason = "read by the strip once the app agent wires it")]
+    pub brush_fill: u32,
+    /// 2 px edges of the brushed range; non-text, 3:1 on every surface and on the brush fill.
+    #[allow(dead_code, reason = "read by the strip once the app agent wires it")]
+    pub brush_edge: u32,
+    /// "N events without a usable time" line next to the strip.
+    #[allow(dead_code, reason = "read by the strip once the app agent wires it")]
+    pub unknown_time_text: u32,
+    /// Count bar of a group row, drawn beside the label, never behind text.
+    #[allow(
+        dead_code,
+        reason = "read by the groups panel once the app agent wires it"
+    )]
+    pub group_bar: u32,
+    /// Background of a hovered group row on the raised panel.
+    #[allow(
+        dead_code,
+        reason = "read by the groups panel once the app agent wires it"
+    )]
+    pub group_row_hover: u32,
 }
 
 /// Amber fill of the primary button and the selection bar, same in both themes.
@@ -70,6 +94,12 @@ pub const DARK: Palette = Palette {
     warning: 0xd9c25a,
     information: 0x7fb3d5,
     verbose: 0xb09f86,
+    strip_bar: 0x9c8664,
+    brush_fill: 0x43331d,
+    brush_edge: AMBER,
+    unknown_time_text: 0xb09f86,
+    group_bar: 0x9c8664,
+    group_row_hover: 0x3a2f22,
 };
 
 pub const LIGHT: Palette = Palette {
@@ -95,6 +125,12 @@ pub const LIGHT: Palette = Palette {
     warning: 0x6e5600,
     information: 0x1f5f8b,
     verbose: 0x6f5b40,
+    strip_bar: 0x7d6a4c,
+    brush_fill: 0xf1dca6,
+    brush_edge: 0x7d4f12,
+    unknown_time_text: 0x6f5b40,
+    group_bar: 0x7d6a4c,
+    group_row_hover: 0xe8dcc3,
 };
 
 impl Palette {
@@ -315,6 +351,62 @@ mod tests {
                     let ratio = contrast(fg, bg);
                     assert!(ratio >= 3.0, "{} {token} on {bg:06x}: {ratio:.2}", p.name);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn strip_bar_and_brush_edge_pass_3_on_every_surface_and_the_brush_fill() {
+        for p in [&DARK, &LIGHT] {
+            let mut backgrounds = surfaces(p).to_vec();
+            backgrounds.push(p.brush_fill);
+            for bg in backgrounds {
+                for (token, fg) in [("strip bar", p.strip_bar), ("brush edge", p.brush_edge)] {
+                    let ratio = contrast(fg, bg);
+                    assert!(ratio >= 3.0, "{} {token} on {bg:06x}: {ratio:.2}", p.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn brush_fill_differs_from_the_strip_surface() {
+        // Fill is a secondary cue: the 2 px edges carry the 3:1 requirement; the fill only
+        // has to be a visibly different tone (any change, not a contrast figure).
+        for p in [&DARK, &LIGHT] {
+            assert_ne!(p.brush_fill, p.chrome, "{}", p.name);
+            assert_ne!(p.brush_fill, p.base, "{}", p.name);
+        }
+    }
+
+    #[test]
+    fn unknown_time_text_passes_4_5_on_every_surface_and_the_brush_fill() {
+        for p in [&DARK, &LIGHT] {
+            let mut backgrounds = surfaces(p).to_vec();
+            backgrounds.push(p.brush_fill);
+            for bg in backgrounds {
+                let ratio = contrast(p.unknown_time_text, bg);
+                assert!(ratio >= 4.5, "{} on {bg:06x}: {ratio:.2}", p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn group_bar_passes_3_on_the_panel_and_its_hovered_row() {
+        for p in [&DARK, &LIGHT] {
+            for bg in [p.raised, p.group_row_hover] {
+                let ratio = contrast(p.group_bar, bg);
+                assert!(ratio >= 3.0, "{} on {bg:06x}: {ratio:.2}", p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn panel_text_passes_4_5_on_the_hovered_group_row() {
+        for p in [&DARK, &LIGHT] {
+            for fg in [p.text, p.text2, p.muted] {
+                let ratio = contrast(fg, p.group_row_hover);
+                assert!(ratio >= 4.5, "{} {fg:06x}: {ratio:.2}", p.name);
             }
         }
     }
