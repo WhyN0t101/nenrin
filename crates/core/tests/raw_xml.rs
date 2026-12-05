@@ -179,3 +179,21 @@ fn record_with_damaged_body_is_unreadable_not_missing() {
         "{err:?}"
     );
 }
+
+/// A file cut one byte short leaves its last chunk partly present; that chunk is not read.
+#[test]
+fn chunk_cut_by_one_byte_is_out_of_range() {
+    let l = first_locator();
+    let (_dir, path, fp) = damaged(|b| {
+        b.pop();
+    });
+    assert_eq!(
+        fp.size, 69_631,
+        "fixture is 69,632 bytes; copy is one byte shorter"
+    );
+    let err = raw_xml(&path, &l, &fp).expect_err("must fail");
+    assert!(
+        matches!(err, RawXmlError::ChunkOutOfRange { chunk_index: 0 }),
+        "{err:?}"
+    );
+}
