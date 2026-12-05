@@ -25,10 +25,14 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use nenrin_core::load::{LoadError, Progress};
+use nenrin_core::{
+    export::Format,
+    load::{LoadError, Progress},
+};
 
 use crate::{
     data::Dataset,
+    exporter::{self, ExportHandle},
     filterbar::{FilterBar, FilterBarEvent},
     inspector::RawXml,
     loader::{self, Finished, LoadHandle},
@@ -39,7 +43,13 @@ use crate::{
 
 actions!(
     nenrin,
-    [OpenFiles, ToggleZone, ToggleInspector, ToggleTheme]
+    [
+        OpenFiles,
+        ToggleZone,
+        ToggleInspector,
+        ToggleTheme,
+        ExportRows
+    ]
 );
 
 /// Typing waits this long before the filter runs (plan 4.2).
@@ -53,6 +63,13 @@ pub enum Tab {
     Fields,
     Provenance,
     RawXml,
+}
+
+/// The last export's result line, until dismissed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportNote {
+    Done(String),
+    Failed(String),
 }
 
 /// Shown when the loader thread panicked.
@@ -76,6 +93,10 @@ pub struct Shell {
     /// The last failed open; the previous state stays on screen.
     error: Option<String>,
     issues_open: bool,
+    /// The export panel replaces the body.
+    export_open: bool,
+    exporting: Option<ExportHandle>,
+    export_note: Option<ExportNote>,
     focus: FocusHandle,
     pub(crate) filter_bar: Entity<FilterBar>,
     zone: ZoneMode,
@@ -111,6 +132,9 @@ impl Shell {
             loading: None,
             error: None,
             issues_open: false,
+            export_open: false,
+            exporting: None,
+            export_note: None,
             focus,
             filter_bar,
             zone: ZoneMode::Utc,
@@ -225,6 +249,7 @@ impl Shell {
             bar.set_store(&data.loaded.store, window, cx);
         });
         self.body = Body::Table(timeline);
+        self.export_open = false;
         self.dataset = Some(data);
         self.loaded_at = Some(Instant::now());
         self.issues_open = false;
@@ -248,8 +273,8 @@ impl Shell {
         .detach();
     }
 
-    /// Converts the form and scans the store off the UI thread. A newer request makes this
-    /// result stale; it is dropped when it arrives (the scan itself cannot be interrupted).
+    /// Converts the form and scans the store off the UI thread. A newer request cancels
+    /// this scan, and a result that still arrives for an older request is dropped.
     fn run_filter(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(data) = self.dataset.clone() else {
             return;
@@ -270,9 +295,10 @@ impl Shell {
             .update(cx, |bar, cx| bar.set_errors(Default::default(), cx));
         let started = Instant::now();
         let loaded = data.loaded.clone();
+        let cancel = self.filter.cancel_flag();
         let scan = cx.background_executor().spawn(async move {
-            let result = loaded.store.filter(&filter);
-            (filter, result)
+            let result = loaded.store.filter_cancellable(&filter, &cancel)?;
+            Some((filter, result))
         });
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SLOW_FILTER).await;
@@ -283,7 +309,10 @@ impl Shell {
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
-            let (filter, result) = scan.await;
+            // `None`: a newer request stopped this scan; its own result is on the way.
+            let Some((filter, result)) = scan.await else {
+                return;
+            };
             let _ = this.update_in(cx, |shell, _, cx| {
                 if !shell.filter.finish(generation) {
                     return;
@@ -423,6 +452,132 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Ctrl+E: shows or hides the export panel; there is nothing to export before a load, or
+    /// while another export runs.
+    fn toggle_export_panel(&mut self, cx: &mut Context<Self>) {
+        if self.dataset.is_none() || self.exporting.is_some() {
+            return;
+        }
+        self.export_open = !self.export_open;
+        cx.notify();
+    }
+
+    /// Asks where to save, then writes the rows as shown in the background.
+    fn start_export(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(data) = self.dataset.clone() else {
+            return;
+        };
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map_or_else(|| PathBuf::from("."), PathBuf::from);
+        let name = exporter::suggested_name(&data, format);
+        let picked = cx.prompt_for_new_path(&home, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = picked.await;
+            let _ = this.update_in(cx, |shell, window, cx| match outcome {
+                Ok(Ok(Some(path))) => shell.run_export(data, format, path, window, cx),
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => {
+                    shell.export_note = Some(ExportNote::Failed(format!(
+                        "cannot open the save dialog: {error}"
+                    )));
+                    cx.notify();
+                }
+                Err(_) => {
+                    shell.export_note = Some(ExportNote::Failed(
+                        "the save dialog closed without an answer".into(),
+                    ));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn run_export(
+        &mut self,
+        data: Arc<Dataset>,
+        format: Format,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export_open = false;
+        self.export_note = None;
+        self.exporting = Some(exporter::spawn(data, format, path));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOAD_POLL).await;
+                let Ok(finished) = this.update(cx, |shell, cx| shell.poll_export(cx)) else {
+                    return;
+                };
+                if finished {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// True once the export ended, so the poll loop can stop.
+    fn poll_export(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(handle) = &self.exporting else {
+            return true;
+        };
+        let Some(done) = handle.try_finish() else {
+            cx.notify();
+            return false;
+        };
+        self.exporting = None;
+        self.export_note = exporter::note_for(&done);
+        cx.notify();
+        true
+    }
+
+    /// The export panel: what will be written and the two formats to choose from.
+    fn export_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let (shown, zone) = self
+            .dataset
+            .as_ref()
+            .map_or((0, ZoneMode::Utc), |data| (data.shown(), data.zone()));
+        v_flex()
+            .size_full()
+            .p(px(16.))
+            .gap(px(12.))
+            .child(div().font_semibold().child("Export"))
+            .child(div().text_color(muted).child(format!(
+                "Writes the {} rows shown, in the order shown, with times in {}. A manifest file \
+                 beside it records the filter, the source files and the SHA-256 of the output.",
+                group_thousands(shown),
+                zone.label()
+            )))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("export-csv")
+                            .label("Export CSV\u{2026}")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_export(Format::Csv, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("export-jsonl")
+                            .label("Export JSONL\u{2026}")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_export(Format::Jsonl, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("export-close")
+                            .label("Close")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_export_panel(cx))),
+                    ),
+            )
     }
 
     /// `· name +N · N events` for the title bar.
@@ -627,6 +782,43 @@ impl Shell {
                     })),
             );
         }
+        if let Some(handle) = &self.exporting {
+            let (written, total) = handle.progress();
+            return bar
+                .left(format!(
+                    "Exporting {} of {} rows",
+                    group_thousands(written as usize),
+                    group_thousands(total as usize)
+                ))
+                .right(
+                    Button::new("export-cancel")
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(handle) = &this.exporting {
+                                handle.cancel();
+                            }
+                            cx.notify();
+                        })),
+                );
+        }
+        if let Some(note) = &self.export_note {
+            let (text, color) = match note {
+                ExportNote::Done(text) => (text.clone(), cx.theme().muted_foreground),
+                ExportNote::Failed(text) => (format!("Export failed: {text}"), cx.theme().danger),
+            };
+            return bar.left(div().text_color(color).child(text)).right(
+                Button::new("export-dismiss")
+                    .ghost()
+                    .small()
+                    .label("Dismiss")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.export_note = None;
+                        cx.notify();
+                    })),
+            );
+        }
         if let Some(message) = &self.error {
             return bar
                 .left(
@@ -752,7 +944,9 @@ fn resident_bytes() -> Option<u64> {
 /// Draws the title bar, the selected body, and the status bar.
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.issues_open {
+        let body = if self.export_open {
+            self.export_panel(cx).into_any_element()
+        } else if self.issues_open {
             self.issues_panel(cx).into_any_element()
         } else {
             match &self.body {
@@ -768,6 +962,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ToggleZone, window, cx| this.toggle_zone(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_inspector(cx)))
             .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| crate::theme::toggle(cx)))
+            .on_action(cx.listener(|this, _: &ExportRows, _, cx| this.toggle_export_panel(cx)))
             .child(self.title_bar(cx))
             .child(
                 div()

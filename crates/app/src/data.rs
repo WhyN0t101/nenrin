@@ -79,20 +79,17 @@ impl Dataset {
         }
     }
 
+    /// The rows the filter selects, in ascending display order.
+    pub fn result(&self) -> &FilterResult {
+        &self.result
+    }
+
     /// The filter whose result is shown.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the export action (R1 item 3)")
-    )]
     pub fn filter(&self) -> &Filter {
         &self.filter
     }
 
     /// The display order of the Time column.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the export action (R1 item 3)")
-    )]
     pub fn sort(&self) -> SortDir {
         if self.descending.load(Ordering::Relaxed) {
             SortDir::Desc

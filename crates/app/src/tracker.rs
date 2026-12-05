@@ -1,6 +1,11 @@
 //! Which filter request is current and whether a slow one is showing (plan 4.2). Plain data so
 //! the sequences that drive the dimming can be tested without a window.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 /// Generation counter plus the "slow filter running" flag the table dimming reads.
 #[derive(Debug, Default)]
 pub struct FilterTracker {
@@ -8,13 +13,27 @@ pub struct FilterTracker {
     /// The newest generation whose scan has finished; its slow timer may still fire.
     finished: u64,
     slow: bool,
+    /// Stops the scan of the newest request; a newer request or a new dataset sets it (F2).
+    cancel: Arc<AtomicBool>,
 }
 
 impl FilterTracker {
     /// A new request; every earlier one is stale from now on.
     pub fn request(&mut self) -> u64 {
+        self.cancel_running();
         self.generation += 1;
         self.generation
+    }
+
+    /// The cancel flag the scan of the newest request must watch.
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+
+    /// Stops the running scan, whose result would be stale, and arms a fresh flag.
+    fn cancel_running(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
     }
 
     /// True while `generation` is the newest request.
@@ -47,6 +66,7 @@ impl FilterTracker {
 
     /// A new dataset replaces the view; pending requests are void.
     pub fn reset(&mut self) {
+        self.cancel_running();
         self.generation += 1;
         self.slow = false;
     }
@@ -95,6 +115,28 @@ mod tests {
         assert!(t.finish(scan));
         t.mark_slow(scan);
         assert!(!t.is_slow());
+    }
+
+    #[test]
+    fn a_newer_request_cancels_the_older_scan_and_not_its_own() {
+        // F2: the older scan must stop; the newer one must keep running.
+        let mut t = FilterTracker::default();
+        t.request();
+        let older = t.cancel_flag();
+        t.request();
+        let newer = t.cancel_flag();
+        assert!(older.load(Ordering::Relaxed));
+        assert!(!newer.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_new_dataset_cancels_the_running_scan() {
+        let mut t = FilterTracker::default();
+        t.request();
+        let running = t.cancel_flag();
+        t.reset();
+        assert!(running.load(Ordering::Relaxed));
+        assert!(!t.cancel_flag().load(Ordering::Relaxed));
     }
 
     #[test]

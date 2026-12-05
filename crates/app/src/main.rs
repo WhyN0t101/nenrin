@@ -5,6 +5,7 @@
 mod assets;
 mod bench;
 mod data;
+mod exporter;
 mod filterbar;
 mod form;
 mod inspector;
@@ -125,6 +126,7 @@ fn main() -> ExitCode {
             table::bind_keys(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-o", shell::OpenFiles, None),
+                KeyBinding::new("ctrl-e", shell::ExportRows, None),
                 KeyBinding::new("ctrl-shift-t", shell::ToggleZone, None),
                 KeyBinding::new("ctrl-shift-l", shell::ToggleTheme, None),
                 KeyBinding::new("f10", shell::ToggleInspector, None),
