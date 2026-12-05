@@ -87,6 +87,7 @@ fn char_cells(c: char) -> usize {
     }
 }
 
+/// Terminal cells `text` occupies, using the common wide/combining ranges.
 pub fn display_cells(text: &str) -> usize {
     text.chars().map(char_cells).sum()
 }
@@ -102,6 +103,7 @@ pub fn single_line(text: &str) -> String {
         .replace(['\n', '\r'], "\u{23ce}")
 }
 
+/// Tooltip body, capped with a pointer to the inspector.
 fn tooltip_text(text: &str) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(TOOLTIP_MAX_CHARS).collect();
@@ -120,6 +122,7 @@ pub fn row_tsv(row: &Row) -> String {
         .join("\t")
 }
 
+/// The text of one cell, before truncation and tooltips.
 fn cell_text(row: &Row, col_ix: usize) -> String {
     match col_ix {
         COL_TIME => row.time.clone(),
@@ -133,12 +136,14 @@ fn cell_text(row: &Row, col_ix: usize) -> String {
     }
 }
 
+/// Static column definition used to build the toolkit columns.
 struct Spec {
     key: &'static str,
     name: &'static str,
     width: f32,
 }
 
+/// Column order and default widths; the table shows all eight.
 const SPECS: [Spec; 8] = [
     Spec {
         key: "time",
@@ -185,6 +190,7 @@ const COL_TIME: usize = 0;
 const COL_LEVEL: usize = 1;
 const COL_EVENT_ID: usize = 2;
 
+/// Builds the toolkit columns from [`SPECS`].
 fn columns() -> Vec<Column> {
     let padding = Edges {
         top: px(0.),
@@ -215,6 +221,7 @@ pub enum Source {
 }
 
 impl Source {
+    /// Number of rows in the source.
     fn len(&self) -> usize {
         match self {
             Source::Synthetic => ROW_COUNT,
@@ -224,6 +231,7 @@ impl Source {
 
     /// Stable key of the row shown at `pos`: the synthetic index or the store row id. It does
     /// not change when the sort direction flips.
+    /// Stable key of the row shown at `pos`: the synthetic index or the store row id.
     fn key_at(&self, pos: usize, dir: SortDir) -> Option<usize> {
         match self {
             Source::Synthetic => Some(source_index(pos, ROW_COUNT, dir == SortDir::Desc)),
@@ -231,6 +239,7 @@ impl Source {
         }
     }
 
+    /// Display position of a stable key for `dir`.
     fn position_of(&self, key: usize, dir: SortDir) -> Option<usize> {
         match self {
             // Reversing is its own inverse.
@@ -239,6 +248,7 @@ impl Source {
         }
     }
 
+    /// The row for a stable key.
     fn row(&self, key: usize) -> Option<Row> {
         match self {
             Source::Synthetic => Some(row(key)),
@@ -247,6 +257,7 @@ impl Source {
     }
 }
 
+/// Table delegate over either synthetic rows or a loaded dataset.
 pub struct TimelineDelegate {
     columns: Vec<Column>,
     /// Logical column widths, kept in step with user resizes for the truncation test.
@@ -264,6 +275,7 @@ pub struct TimelineDelegate {
 }
 
 impl TimelineDelegate {
+    /// Starts ascending with no selection and a fresh row cache.
     pub fn new(source: Source) -> Self {
         Self {
             columns: columns(),
@@ -277,6 +289,7 @@ impl TimelineDelegate {
         }
     }
 
+    /// Resolves and caches the row the table is currently asking cells for.
     fn row(&mut self, display_ix: usize) -> Option<Rc<Row>> {
         let key = self.source.key_at(display_ix, self.dir)?;
         if let Some((cached_key, cached)) = &self.cached
@@ -289,11 +302,13 @@ impl TimelineDelegate {
         Some(fresh)
     }
 
+    /// Records the display position and the stable key of the selected row.
     fn select(&mut self, display_ix: usize) {
         self.selected = Some(display_ix);
         self.selected_key = self.source.key_at(display_ix, self.dir);
     }
 
+    /// Flips the display order and moves the selection to the same event.
     fn set_dir(&mut self, dir: SortDir) {
         if self.dir == dir {
             return;
@@ -322,18 +337,22 @@ impl TimelineDelegate {
 }
 
 impl TableDelegate for TimelineDelegate {
+    /// Number of visible columns.
     fn columns_count(&self, _: &App) -> usize {
         self.columns.len()
     }
 
+    /// Number of rows in the current source.
     fn rows_count(&self, _: &App) -> usize {
         self.source.len()
     }
 
+    /// Clone of the column at `col_ix`.
     fn column(&self, col_ix: usize, _: &App) -> Column {
         self.columns[col_ix].clone()
     }
 
+    /// Only the Time column sorts; it flips the display direction.
     fn perform_sort(
         &mut self,
         col_ix: usize,
@@ -352,6 +371,7 @@ impl TableDelegate for TimelineDelegate {
         cx.notify();
     }
 
+    /// Header text for one column.
     fn render_th(
         &mut self,
         col_ix: usize,
@@ -365,6 +385,7 @@ impl TableDelegate for TimelineDelegate {
             .child(SPECS[col_ix].name)
     }
 
+    /// Row container; the selected row gets the amber bar.
     fn render_tr(
         &mut self,
         row_ix: usize,
@@ -386,6 +407,7 @@ impl TableDelegate for TimelineDelegate {
         )
     }
 
+    /// One cell: severity marker for Level, text elsewhere, plus a tooltip when truncated.
     fn render_td(
         &mut self,
         row_ix: usize,
@@ -427,6 +449,7 @@ impl TableDelegate for TimelineDelegate {
         cell.into_any_element()
     }
 
+    /// Text the toolkit uses for accessibility and copy operations.
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         let key = self.source.key_at(row_ix, self.dir)?;
         let row = self.source.row(key)?;
@@ -434,11 +457,14 @@ impl TableDelegate for TimelineDelegate {
     }
 }
 
+/// Re-renders for `frames` frames so the table's visible-column range settles.
 fn refresh_header(
     table: &Entity<TableState<TimelineDelegate>>,
     frames: usize,
     window: &mut Window,
 ) {
+    // TWEAK: remove this workaround once gpui-component recalculates the visible leaf-column
+    // range on first layout.
     if frames == 0 {
         return;
     }
@@ -450,12 +476,14 @@ fn refresh_header(
 }
 
 /// The table plus the actions that act on its selection.
+/// The table plus the actions that act on its selection.
 pub struct Timeline {
     table: Entity<TableState<TimelineDelegate>>,
     _subscriptions: [Subscription; 3],
 }
 
 impl Timeline {
+    /// Creates the table, subscribes to selection/width events, and keeps the header range fresh.
     pub fn new(source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let table = cx.new(|cx| {
             TableState::new(TimelineDelegate::new(source), window, cx)
@@ -505,10 +533,12 @@ impl Timeline {
         }
     }
 
+    /// The underlying table entity.
     pub fn table(&self) -> &Entity<TableState<TimelineDelegate>> {
         &self.table
     }
 
+    /// Copies the selected row as TSV.
     fn copy_row(&mut self, cx: &mut Context<Self>) {
         let delegate = self.table.read(cx).delegate();
         let Some(row) = delegate
@@ -521,6 +551,7 @@ impl Timeline {
     }
 }
 
+/// Draws the data table.
 impl Render for Timeline {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()

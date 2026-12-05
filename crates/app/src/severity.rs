@@ -20,6 +20,7 @@ pub fn label(severity: Severity) -> &'static str {
     }
 }
 
+/// Bundled SVG for the severity shape.
 pub fn icon_path(severity: Severity) -> &'static str {
     match severity {
         Severity::Critical => "severity/critical.svg",
@@ -31,6 +32,7 @@ pub fn icon_path(severity: Severity) -> &'static str {
     }
 }
 
+/// Palette colour for a severity; `Unknown` uses the muted colour.
 fn hex(palette: &Palette, severity: Severity, muted: u32) -> u32 {
     match severity {
         Severity::Critical => palette.critical,
@@ -42,6 +44,7 @@ fn hex(palette: &Palette, severity: Severity, muted: u32) -> u32 {
     }
 }
 
+/// The severity colour in the active mode.
 pub fn tint(severity: Severity, dark: bool) -> Hsla {
     let palette = Palette::for_mode(dark);
     color(hex(palette, severity, palette.muted))
@@ -50,6 +53,8 @@ pub fn tint(severity: Severity, dark: bool) -> Hsla {
 /// Shape (10 px, vertically centred) followed by the word.
 pub fn marker(severity: Severity, cx: &App) -> impl IntoElement {
     let tint = tint(severity, Theme::global(cx).is_dark());
+    // TWEAK: expose the 10 px shape and 6 px gap as constants so the column-width test cannot
+    // drift.
     div()
         .flex()
         .items_center()

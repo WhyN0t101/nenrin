@@ -25,10 +25,12 @@ const WATCHDOG: Duration = Duration::from_secs(60);
 
 static WATCHDOG_FIRED: AtomicBool = AtomicBool::new(false);
 
+/// True when the watchdog ended the run; `main` uses it for the exit code.
 pub fn watchdog_fired() -> bool {
     WATCHDOG_FIRED.load(Ordering::Relaxed)
 }
 
+/// Mutable benchmark state, shared between the frame callback and the watchdog.
 struct State {
     started: Instant,
     backend: &'static str,
@@ -39,8 +41,10 @@ struct State {
     frames: usize,
 }
 
+/// Single-threaded shared state for the UI callbacks.
 type Shared = Rc<RefCell<State>>;
 
+/// Starts the benchmark on `window` and arms the watchdog.
 pub fn start(
     window: AnyWindowHandle,
     table: Entity<TableState<TimelineDelegate>>,
@@ -65,6 +69,7 @@ pub fn start(
     }
 }
 
+/// Quits with a message when no frame arrives for [`WATCHDOG`].
 fn spawn_watchdog(state: Shared, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         loop {
@@ -86,6 +91,7 @@ fn spawn_watchdog(state: Shared, cx: &mut App) {
     .detach();
 }
 
+/// Advances one frame: record it, stop when done, otherwise scroll and refresh.
 fn tick(window: &mut Window, table: Entity<TableState<TimelineDelegate>>, state: Shared) {
     window.on_next_frame(move |window, cx| {
         let done = record(&mut state.borrow_mut(), Instant::now());
@@ -119,6 +125,8 @@ fn record(s: &mut State, now: Instant) -> bool {
 
 /// Nearest-rank percentile of an ascending, non-empty slice.
 fn percentile(sorted: &[f64], p: f64) -> f64 {
+    // TWEAK: this panics on an empty slice; return `Option` or add
+    // `debug_assert!(!sorted.is_empty())` to make the precondition explicit.
     let ix = ((sorted.len() as f64 * p).ceil() as usize).saturating_sub(1);
     sorted[ix.min(sorted.len() - 1)]
 }
@@ -131,6 +139,7 @@ fn proc_status_mib(field: &str) -> Option<f64> {
     Some(kib / 1024.0)
 }
 
+/// Formats the benchmark result as `key: value` lines.
 fn report(s: &State) -> String {
     let mut sorted = s.frame_ms.clone();
     sorted.sort_by(f64::total_cmp);

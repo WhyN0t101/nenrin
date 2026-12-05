@@ -36,11 +36,13 @@ const LOAD_POLL: Duration = Duration::from_millis(100);
 /// Issues drawn in the panel; the status bar button shows the exact count.
 const ISSUES_SHOWN: usize = 1000;
 
+/// What occupies the window body.
 enum Body {
     Empty,
     Table(Entity<Timeline>),
 }
 
+/// Root view: title bar, body, status bar, and the background load state.
 pub struct Shell {
     body: Body,
     dataset: Option<Arc<Dataset>>,
@@ -52,6 +54,7 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// Starts on the empty state with keyboard focus.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -72,6 +75,7 @@ impl Shell {
         shell
     }
 
+    /// The table entity, when the body is a table.
     pub fn table(&self, cx: &gpui_kit::App) -> Option<Entity<TableState<TimelineDelegate>>> {
         match &self.body {
             Body::Table(timeline) => Some(timeline.read(cx).table().clone()),
@@ -90,6 +94,8 @@ impl Shell {
         self.error = None;
         self.loading = Some(loader::spawn(paths));
         cx.notify();
+        // TWEAK: a generation token would retire the previous poll loop immediately instead of
+        // letting it observe the new handle.
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOAD_POLL).await;
@@ -132,6 +138,7 @@ impl Shell {
         true
     }
 
+    /// Opens the file dialog and starts a load for the chosen paths.
     fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -157,6 +164,7 @@ impl Shell {
         .detach();
     }
 
+    /// `· name +N · N events` for the title bar.
     fn title_summary(&self) -> String {
         let Some(data) = &self.dataset else {
             return String::new();
@@ -177,6 +185,7 @@ impl Shell {
         )
     }
 
+    /// Title bar with the app name, file summary, version, and theme toggle.
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let next_mode = if Theme::global(cx).is_dark() {
             "Light"
@@ -222,6 +231,7 @@ impl Shell {
         )
     }
 
+    /// Centred prompt shown before any file is open.
     fn empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         v_flex()
@@ -255,12 +265,15 @@ impl Shell {
             )
     }
 
+    /// Scrollable list of stored parser issues.
     fn issues_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let Some(data) = &self.dataset else {
             return div().into_any_element();
         };
         let stored = &data.loaded.issues;
+        // TWEAK: this rebuilds every issue row each frame; a virtualized list would keep large
+        // issue sets cheap.
         let rows = stored.iter().take(ISSUES_SHOWN).map(|entry| {
             let issue = &entry.issue;
             let place = match (issue.chunk_index, issue.event_record_id) {
@@ -313,6 +326,7 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Loading progress, the last error, or the loaded-row summary.
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = StatusBar::new()
             .h(px(STATUS_BAR_HEIGHT))
@@ -431,6 +445,7 @@ fn memory_text() -> String {
 }
 
 #[cfg(target_os = "linux")]
+/// Resident set size from `/proc/self/status` on Linux.
 fn resident_bytes() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
@@ -445,6 +460,7 @@ fn resident_bytes() -> Option<u64> {
     None
 }
 
+/// Draws the title bar, the selected body, and the status bar.
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.issues_open {

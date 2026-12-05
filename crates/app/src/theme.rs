@@ -9,6 +9,7 @@ use gpui_kit::{
 
 use crate::assets::{MONO_FAMILY, SANS_FAMILY};
 
+/// One complete colour palette; the JSON writer maps it to toolkit theme keys.
 pub struct Palette {
     pub name: &'static str,
     pub mode: &'static str,
@@ -33,7 +34,9 @@ pub struct Palette {
 }
 
 /// Amber fill of the primary button and the selection bar, same in both themes.
+/// Amber fill of the primary button and the selection bar, same in both themes.
 pub const AMBER: u32 = 0xe8b04b;
+/// Text on an amber fill.
 /// Text on an amber fill.
 pub const ON_AMBER: u32 = 0x1c1814;
 
@@ -82,11 +85,15 @@ pub const LIGHT: Palette = Palette {
 };
 
 impl Palette {
+    /// The dark or light palette.
     pub fn for_mode(dark: bool) -> &'static Palette {
         if dark { &DARK } else { &LIGHT }
     }
 
+    /// Serialises this palette as one toolkit theme object.
     fn json(&self) -> String {
+        // TWEAK: build this with `serde_json` if the app ever gains it, so names and values are
+        // escaped and the structure is checked.
         let h = |c: u32| format!("#{c:06x}");
         format!(
             r##"{{
@@ -157,6 +164,7 @@ pub fn theme_set_json() -> String {
     )
 }
 
+/// Converts a `0xRRGGBB` value to the toolkit's `Hsla`.
 pub fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }
@@ -182,6 +190,7 @@ pub fn install(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
 }
 
+/// Switches between the dark and light palettes.
 pub fn toggle(cx: &mut App) {
     let next = if Theme::global(cx).is_dark() {
         ThemeMode::Light

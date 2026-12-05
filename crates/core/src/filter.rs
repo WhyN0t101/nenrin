@@ -30,6 +30,7 @@ pub struct Filter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Display order of the known-time prefix.
 pub enum SortDir {
     Asc,
     Desc,
@@ -44,6 +45,7 @@ pub struct FilterResult {
 }
 
 impl FilterResult {
+    /// Number of matching rows.
     pub fn count(&self) -> usize {
         self.ids.len()
     }
@@ -58,6 +60,8 @@ impl FilterResult {
     pub fn rows(&self, dir: SortDir, range: Range<usize>) -> Vec<u32> {
         let end = range.end.min(self.ids.len());
         let start = range.start.min(end);
+        // TWEAK: this allocates a Vec per call; a direct `get(dir, pos)` would remove the
+        // one-element allocation in `Dataset::id_at`.
         (start..end)
             .filter_map(|pos| {
                 let at = match dir {
@@ -82,6 +86,8 @@ fn simple_lowercase(s: &str) -> String {
 }
 
 #[derive(Clone)]
+/// Reusable substring matcher; the buffer is per thread so parallel scans do not allocate
+/// per row.
 struct TextMatcher {
     finder: memmem::Finder<'static>,
     /// Lowercased needle and the index of its rarest byte, when the needle is ASCII.
@@ -108,6 +114,7 @@ fn rarest_byte(needle: &[u8]) -> usize {
 }
 
 impl TextMatcher {
+    /// Builds the lowercase needle and the ASCII fast path.
     fn new(needle: &str) -> Self {
         let lower = simple_lowercase(needle);
         let ascii = lower.is_ascii().then(|| {
@@ -122,6 +129,7 @@ impl TextMatcher {
         }
     }
 
+    /// Case-insensitive substring test; ASCII messages are scanned in place.
     fn matches(&mut self, message: &str) -> bool {
         if message.is_ascii() {
             // The lowercase of ASCII text is ASCII, so a non-ASCII needle cannot occur in it.
@@ -181,6 +189,8 @@ fn ascii_contains(hay: &[u8], needle: &[u8], anchor: usize) -> bool {
     }
 }
 
+/// Whether a constrained field accepts `value`; `None` is unconstrained and `ABSENT` never
+/// matches.
 fn accepts(set: &Option<Vec<u32>>, value: u32) -> bool {
     set.as_ref()
         .is_none_or(|ids| value != ABSENT && ids.contains(&value))
@@ -203,6 +213,8 @@ impl Store {
         {
             return none;
         }
+        // TWEAK: handle event codes and levels through the same empty-set early return so all
+        // constrained fields share one rule.
         let codes = (!filter.event_codes.is_empty()).then_some(&filter.event_codes);
         let levels: Option<Vec<u16>> = (!filter.levels.is_empty())
             .then(|| filter.levels.iter().map(|&l| u16::from(l)).collect());

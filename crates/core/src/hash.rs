@@ -15,6 +15,7 @@ const READ_BUF: usize = 1 << 20;
 /// First 16 bytes of the file's SHA-256 (ADR-028).
 pub type SourceId = [u8; 16];
 
+/// Failure to read a file while hashing it.
 #[derive(Debug, thiserror::Error)]
 pub enum HashError {
     #[error("cannot read {path}: {source}")]
@@ -33,6 +34,7 @@ pub enum Change {
     Sha256,
 }
 
+/// Why an evidence check failed.
 #[derive(Debug, thiserror::Error)]
 pub enum GuardError {
     #[error(transparent)]
@@ -50,21 +52,25 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
+    /// The 16-byte source id derived from the SHA-256.
     pub fn source_id(&self) -> SourceId {
         source_id(&self.sha256)
     }
 
+    /// The full SHA-256 as lowercase hex.
     pub fn sha256_hex(&self) -> String {
         to_hex(&self.sha256)
     }
 }
 
+/// Takes the first 16 bytes of a SHA-256 as the source id (ADR-028).
 pub fn source_id(sha256: &[u8; 32]) -> SourceId {
     let mut id = [0_u8; 16];
     id.copy_from_slice(&sha256[..16]);
     id
 }
 
+/// Lowercase hex of `bytes`.
 pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut out, b| {
         // Writing to a String cannot fail.
@@ -108,6 +114,7 @@ pub struct EvidenceGuard {
 }
 
 impl EvidenceGuard {
+    /// Fingerprints `path` before parsing starts.
     pub fn begin(path: &Path) -> Result<Self, HashError> {
         Ok(Self {
             path: path.to_path_buf(),
@@ -115,10 +122,12 @@ impl EvidenceGuard {
         })
     }
 
+    /// The fingerprint recorded at [`begin`](Self::begin).
     pub fn before(&self) -> &Fingerprint {
         &self.before
     }
 
+    /// The source id of the recorded fingerprint.
     pub fn source_id(&self) -> SourceId {
         self.before.source_id()
     }

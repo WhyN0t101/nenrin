@@ -13,6 +13,7 @@ use crate::time::{TsPrecision, TsStatus};
 pub const ABSENT: u32 = u32::MAX;
 const NO_LEVEL: u16 = u16::MAX;
 
+/// Why a store operation was refused; every variant is recoverable.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum StoreError {
     #[error("store row limit reached")]
@@ -55,6 +56,7 @@ pub struct Interner {
 }
 
 impl Interner {
+    /// Returns the id of `s`, inserting it when new and under `max_strings`.
     fn intern(&mut self, s: &str, max_strings: u32) -> Result<u32, StoreError> {
         if let Some(&id) = self.ids.get(s) {
             return Ok(id);
@@ -63,6 +65,8 @@ impl Interner {
             .ok()
             .filter(|&id| id != ABSENT && id < max_strings)
             .ok_or(StoreError::TooManyStrings)?;
+        // TWEAK: the map key and the vector currently hold two allocations per distinct
+        // string; an `Rc<str>` or index-based interner would halve that.
         let boxed: Box<str> = s.into();
         self.strings.push(boxed.clone());
         self.ids.insert(boxed, id);
@@ -73,19 +77,24 @@ impl Interner {
         self.ids.get(s).copied()
     }
 
+    /// The string for `id`, or `None` when the id is out of range.
     pub fn resolve(&self, id: u32) -> Option<&str> {
         self.strings.get(id as usize).map(|s| &**s)
     }
 
+    /// Number of distinct strings held.
     pub fn len(&self) -> usize {
         self.strings.len()
     }
 
+    /// True when no string has been interned.
     pub fn is_empty(&self) -> bool {
         self.strings.is_empty()
     }
 }
 
+/// Columnar event store; rows are appended through [`StoreBuilder`] and sorted once in
+/// [`StoreBuilder::build`].
 #[derive(Debug, Default)]
 pub struct Store {
     pub(crate) ts_utc_ns: Vec<i64>,
@@ -118,23 +127,28 @@ pub struct Store {
 }
 
 impl Store {
+    /// Number of rows.
     pub fn len(&self) -> usize {
         self.ts_utc_ns.len()
     }
 
+    /// True when the store holds no rows.
     pub fn is_empty(&self) -> bool {
         self.ts_utc_ns.is_empty()
     }
 
     /// Row ids in ascending display order (known timestamps, then the rest in row order).
+    /// Row ids in ascending display order (known timestamps, then the rest in row order).
     pub fn order(&self) -> &[u32] {
         &self.order
     }
 
+    /// Borrowed view of one row, or `None` when `id` is out of range.
     pub fn row(&self, id: u32) -> Option<RowView<'_>> {
         ((id as usize) < self.len()).then_some(RowView { store: self, id })
     }
 
+    /// Message text for row `i`; a corrupt offset or length yields `""` rather than a panic.
     pub(crate) fn message(&self, i: usize) -> &str {
         let (Some(&off), Some(&len)) = (self.msg_offset.get(i), self.msg_len.get(i)) else {
             return "";
@@ -165,75 +179,93 @@ impl<'a> RowView<'a> {
         self.id
     }
 
+    /// UTC nanoseconds, or the sentinel when the column is missing.
     pub fn ts_utc_ns(&self) -> i64 {
         col!(self, ts_utc_ns).unwrap_or(crate::time::UNKNOWN_NS)
     }
 
+    /// The original FILETIME, retained verbatim.
     pub fn ts_raw(&self) -> u64 {
         col!(self, ts_raw).unwrap_or(0)
     }
 
+    /// Quality of the instant; drives sorting and range matching.
     pub fn ts_status(&self) -> TsStatus {
         col!(self, ts_status).unwrap_or(TsStatus::Unknown)
     }
 
+    /// Resolution of the source timestamp.
     pub fn ts_precision(&self) -> TsPrecision {
         col!(self, ts_precision).unwrap_or(TsPrecision::Unknown)
     }
 
+    /// Index of the source file in the load.
     pub fn source_ix(&self) -> u16 {
         col!(self, source_ix).unwrap_or(0)
     }
 
+    /// Chunk number in the source file.
     pub fn chunk_index(&self) -> u32 {
         col!(self, chunk_index).unwrap_or(0)
     }
 
+    /// EVTX record id within the chunk.
     pub fn event_record_id(&self) -> u64 {
         col!(self, event_record_id).unwrap_or(0)
     }
 
+    /// EVTX event id, or `None` when absent.
     pub fn event_code(&self) -> Option<u32> {
         col!(self, event_code).filter(|&c| c != ABSENT)
     }
 
+    /// Provider name, interned in the store.
     pub fn provider(&self) -> Option<&'a str> {
         self.store.providers.resolve(col!(self, provider)?)
     }
 
+    /// Channel name, interned in the store.
     pub fn channel(&self) -> Option<&'a str> {
         self.store.channels.resolve(col!(self, channel)?)
     }
 
+    /// Computer name, interned in the store.
     pub fn host(&self) -> Option<&'a str> {
         self.store.hosts.resolve(col!(self, host)?)
     }
 
+    /// Account name without the domain, interned in the store.
     pub fn user(&self) -> Option<&'a str> {
         self.store.users.resolve(col!(self, user)?)
     }
 
+    /// Account domain, interned in the store.
     pub fn domain(&self) -> Option<&'a str> {
         self.store.domains.resolve(col!(self, domain)?)
     }
 
+    /// Raw EVTX level, or `None` when absent.
     pub fn level(&self) -> Option<u8> {
         col!(self, level).and_then(|l| u8::try_from(l).ok())
     }
 
+    /// Normalised severity.
     pub fn severity(&self) -> Severity {
         col!(self, severity).unwrap_or(Severity::Unknown)
     }
 
+    /// Recovery / partial-parse flags.
     pub fn flags(&self) -> EventFlags {
         col!(self, flags).unwrap_or_default()
     }
 
+    /// Message text borrowed from the arena.
     pub fn message(&self) -> &'a str {
         self.store.message(self.id as usize)
     }
 }
 
+/// Appends events, then [`StoreBuilder::build`] sorts the time order once.
 /// Appends events, then [`StoreBuilder::build`] sorts the time order once.
 #[derive(Debug, Default)]
 pub struct StoreBuilder {
@@ -242,6 +274,7 @@ pub struct StoreBuilder {
 }
 
 impl StoreBuilder {
+    /// An empty builder with default limits.
     pub fn new() -> Self {
         Self::default()
     }
@@ -285,10 +318,12 @@ impl StoreBuilder {
         Ok(b)
     }
 
+    /// Number of events pushed so far.
     pub fn len(&self) -> usize {
         self.store.len()
     }
 
+    /// True when no event has been pushed.
     pub fn is_empty(&self) -> bool {
         self.store.is_empty()
     }
@@ -309,6 +344,8 @@ impl StoreBuilder {
             .filter(|&end| end <= limits.max_arena_bytes)
             .ok_or(StoreError::ArenaFull)?;
 
+        // TWEAK: pre-check all five interners before mutating any of them, so a failed push
+        // leaves the interners untouched as well as the columns.
         let s = &mut self.store;
         let opt = |i: &mut Interner, v: &Option<String>| match v {
             Some(v) => i.intern(v, limits.max_strings),
@@ -346,6 +383,7 @@ impl StoreBuilder {
         Ok(row)
     }
 
+    /// Sorts the display order once and returns the finished store.
     pub fn build(mut self) -> Store {
         let s = &mut self.store;
         // Sorts row ids in place, reading the keys from the columns: a separate key vector

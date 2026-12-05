@@ -4,9 +4,12 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString, assets::Assets};
 
+/// Bundled monospace family used by the table and issues panel.
 pub const MONO_FAMILY: &str = "JetBrains Mono";
+/// Bundled sans family used by the shell.
 pub const SANS_FAMILY: &str = "Inter";
 
+/// Embedded font files, in the order they are registered.
 const FONTS: [&[u8]; 6] = [
     include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
@@ -16,6 +19,7 @@ const FONTS: [&[u8]; 6] = [
     include_bytes!("../assets/fonts/Inter-Bold.ttf"),
 ];
 
+/// App-owned assets; anything else falls through to the toolkit bundle.
 const FILES: [(&str, &[u8]); 8] = [
     ("logo.svg", include_bytes!("../assets/logo.svg")),
     ("logo-small.svg", include_bytes!("../assets/logo-small.svg")),
@@ -54,6 +58,7 @@ pub fn fonts() -> Vec<Cow<'static, [u8]>> {
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
+    /// Returns an app asset or falls back to the toolkit bundle.
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match FILES.iter().find(|(name, _)| *name == path) {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(*bytes))),
@@ -61,6 +66,7 @@ impl AssetSource for AppAssets {
         }
     }
 
+    /// Lists toolkit assets; app files are not enumerable.
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         Assets.list(path)
     }

@@ -92,6 +92,8 @@ pub fn filetime_to_instant(ticks: u64) -> Instant {
 }
 
 /// Inverse of [`filetime_to_instant`] for instants with `Ok` status; `None` otherwise.
+// TWEAK: an `Ok` instant that is not a whole 100 ns tick is floored silently; return `None`
+// or document the alignment if sub-tick instants ever reach the store.
 pub fn instant_to_filetime(instant: &Instant) -> Option<u64> {
     if instant.status != TsStatus::Ok {
         return None;

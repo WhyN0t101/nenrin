@@ -63,6 +63,7 @@ fn mix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
+/// Picks an element with `hash % len`; arrays are non-empty by construction.
 fn pick<T>(items: &[T], hash: u64) -> &T {
     // The modulo keeps the index below `len`, so `get` cannot miss on non-empty arrays.
     &items[(hash % items.len() as u64) as usize]

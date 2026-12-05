@@ -36,10 +36,12 @@ pub struct LoadHandle {
 }
 
 impl LoadHandle {
+    /// Asks the loader to stop at the next chunk.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
+    /// Latest progress snapshot; poison from a panicked loader is recovered.
     pub fn progress(&self) -> Progress {
         *self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -57,12 +59,14 @@ impl LoadHandle {
     }
 }
 
+/// Starts a load of `paths` on a background thread.
 pub fn spawn(paths: Vec<PathBuf>) -> LoadHandle {
     spawn_with(paths, |paths, cancel, progress| {
         load_evtx(paths, cancel, progress)
     })
 }
 
+/// Testable spawn: `work` runs on the thread and its result is sent back.
 fn spawn_with(
     paths: Vec<PathBuf>,
     work: impl FnOnce(&[PathBuf], &AtomicBool, &(dyn Fn(Progress) + Sync)) -> Result<Loaded, LoadError>
@@ -73,6 +77,8 @@ fn spawn_with(
     let progress = Arc::new(Mutex::new(Progress::default()));
     let (tx, result) = mpsc::channel();
     let (worker_cancel, worker_progress) = (cancel.clone(), progress.clone());
+    // TWEAK: keep the `JoinHandle` so the shell can join a finished loader or cancel it when the
+    // window closes; today the thread is detached.
     thread::spawn(move || {
         let outcome = work(&paths, &worker_cancel, &|p| {
             *worker_progress

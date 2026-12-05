@@ -27,6 +27,7 @@ use gpui_kit::{
 const APP_ID: &str = "nenrin";
 const WINDOW_TITLE: &str = "Nenrin";
 
+/// Parsed command line.
 #[derive(Debug, Default, PartialEq)]
 struct Cli {
     bench: bool,
@@ -76,13 +77,17 @@ fn check_out_path(cli: &Cli) -> Result<(), String> {
     Ok(())
 }
 
+/// True when both paths name the same file; canonicalisation is best-effort.
 fn same_file(a: &Path, b: &Path) -> bool {
+    // TWEAK: on Unix, compare `(dev, ino)` to close the symlink race between canonicalise and
+    // open.
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
     }
 }
 
+/// Parses the CLI, opens the window, and runs the optional benchmark.
 fn main() -> ExitCode {
     let started = Instant::now();
     let cli = match parse_args(std::env::args_os().skip(1))

@@ -18,16 +18,19 @@ impl EventFlags {
     pub const RECOVERED: Self = Self(1 << 0);
     pub const PARTIAL_PARSE: Self = Self(1 << 1);
 
+    /// True when every bit of `other` is set.
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 
+    /// Sets every bit of `other`.
     pub fn insert(&mut self, other: Self) {
         self.0 |= other.0;
     }
 }
 
 /// Normalised severity.
+/// Normalised severity shown in the table; the EVTX word is applied in the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[repr(u8)]
 pub enum Severity {
@@ -64,6 +67,7 @@ fn serialize_hex<S: Serializer>(id: &SourceId, s: S) -> Result<S::Ok, S::Error> 
     s.serialize_str(&to_hex(id))
 }
 
+/// Where an event came from, copied into every row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Provenance {
     #[serde(serialize_with = "serialize_hex")]
@@ -96,6 +100,7 @@ pub struct Event {
     pub provenance: Provenance,
 }
 
+/// How much a parser issue affected the ingest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub enum IssueSeverity {
     Warn,
@@ -104,6 +109,8 @@ pub enum IssueSeverity {
     Fatal,
 }
 
+// TWEAK: implement `Display` for `IssueCode` so the issues panel can print stable words
+// instead of relying on `{:?}`.
 /// Stable machine-readable issue codes, counted per code in the report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub enum IssueCode {
@@ -129,6 +136,7 @@ pub enum IssueCode {
     FileHeaderChecksum,
 }
 
+/// One parser issue, with the locator of the record or chunk it concerns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecordIssue {
     pub severity: IssueSeverity,
@@ -138,6 +146,7 @@ pub struct RecordIssue {
     pub message: String,
 }
 
+/// Overall outcome of ingesting one source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum SourceStatus {
     Complete,

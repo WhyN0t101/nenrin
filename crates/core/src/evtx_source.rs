@@ -40,6 +40,7 @@ pub const MAX_MESSAGE_CHARS: usize = 256;
 /// Deepest `#text` / array nesting read from event data.
 pub const MAX_TEXT_DEPTH: usize = 8;
 
+/// A load-stopping error; format damage is reported in [`SourceReport`] instead.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
     #[error(transparent)]
@@ -131,6 +132,7 @@ fn parser_settings() -> ParserSettings {
 const FILE_HEADER_BYTES: u64 = 4096;
 const CHUNK_BYTES: u64 = 65_536;
 
+/// Mutable state of one ingest: counters, issues, and the guards that stop the walk.
 struct Run {
     source_id: crate::hash::SourceId,
     params: IngestParams,
@@ -151,6 +153,7 @@ struct Run {
 }
 
 impl Run {
+    /// Starts a run with zeroed counters and the parser settings shared by every chunk.
     fn new(source_id: crate::hash::SourceId, source_bytes: u64, params: IngestParams) -> Self {
         Self {
             source_id,
@@ -171,6 +174,7 @@ impl Run {
         }
     }
 
+    /// Records an issue: exact counts always, the message only up to the stored cap.
     fn issue(
         &mut self,
         severity: IssueSeverity,
@@ -192,6 +196,7 @@ impl Run {
         }
     }
 
+    /// Progress snapshot taken before each chunk.
     fn tick(&self) -> IngestTick {
         let chunks = self.chunks_ok + self.chunks_skipped;
         let done = FILE_HEADER_BYTES.saturating_add(chunks.saturating_mul(CHUNK_BYTES));
@@ -201,6 +206,7 @@ impl Run {
         }
     }
 
+    /// Walks the parser's chunks, guarding each fetch and parse against panics.
     fn walk_chunks(
         &mut self,
         mut parser: EvtxParser<std::fs::File>,
@@ -223,6 +229,8 @@ impl Run {
                 Ok(None) => return,
                 Err(_) => {
                     // The cursor may not have advanced; stop rather than loop forever.
+                    // TWEAK: downcast the panic payload and include it in the issue message so a
+                    // parser panic is diagnosable.
                     self.issue(
                         IssueSeverity::Fatal,
                         IssueCode::ChunkPanic,
@@ -242,6 +250,7 @@ impl Run {
 
     /// The parser stops silently at a partial last chunk and at a file shorter than its
     /// header declares; both are data loss and must show.
+    /// Flags a partial last chunk and a header that promises more chunks than the file holds.
     fn check_truncation(&mut self, parser: &EvtxParser<std::fs::File>) {
         let body = self.source_bytes.saturating_sub(FILE_HEADER_BYTES);
         let whole = body / CHUNK_BYTES;
@@ -273,6 +282,7 @@ impl Run {
         }
     }
 
+    /// Reports the dirty bit and a bad file-header checksum; parsing continues.
     fn check_file_header(&mut self, parser: &EvtxParser<std::fs::File>) {
         let header = parser.header();
         if header.flags.contains(HeaderFlags::DIRTY) {
@@ -295,6 +305,7 @@ impl Run {
         }
     }
 
+    /// Turns a chunk load error into a counted skip.
     fn chunk_load_failed(&mut self, err: &EvtxError) {
         let index = match err {
             EvtxError::FailedToParseChunk { chunk_id, .. } => u32::try_from(*chunk_id).ok(),
@@ -310,6 +321,7 @@ impl Run {
         );
     }
 
+    /// Validates the chunk number and runs `parse_chunk` inside a panic guard.
     fn process_chunk(&mut self, mut chunk: EvtxChunkData, sink: &mut impl FnMut(Event)) {
         let Some(index) = chunk.number.and_then(|n| u32::try_from(n).ok()) else {
             self.chunks_skipped += 1;
@@ -340,6 +352,7 @@ impl Run {
         }
     }
 
+    /// Checks the chunk checksum, parses it, and feeds each record to `process_record`.
     fn parse_chunk(&mut self, index: u32, chunk: &mut EvtxChunkData, sink: &mut impl FnMut(Event)) {
         if !chunk.validate_checksum() {
             self.issue(
@@ -382,6 +395,7 @@ impl Run {
         }
     }
 
+    /// Renders one record to JSON, attaches provenance, and normalises it to an [`Event`].
     fn process_record(
         &mut self,
         chunk_index: u32,
@@ -438,6 +452,7 @@ impl Run {
         }
     }
 
+    /// Computes empty-slot accounting and the overall source status.
     fn finish(self) -> SourceReport {
         let slots = self.source_bytes.saturating_sub(FILE_HEADER_BYTES) / CHUNK_BYTES;
         // A partial last chunk is counted as skipped but is not one of the whole slots.
@@ -471,6 +486,7 @@ impl Run {
     }
 }
 
+/// Record id named by a parser error, when it has one.
 fn record_id_of(err: &EvtxError) -> Option<u64> {
     match err {
         EvtxError::FailedToParseRecord { record_id, .. } => Some(*record_id),
@@ -478,6 +494,7 @@ fn record_id_of(err: &EvtxError) -> Option<u64> {
     }
 }
 
+/// Joins the error source chain for the issue message.
 fn error_chain(err: &dyn std::error::Error) -> String {
     let mut parts = Vec::new();
     let mut cur = err.source();
@@ -534,6 +551,7 @@ fn user_data(event: &Value) -> Option<&Value> {
     event.get("UserData")?.as_object()?.values().next()
 }
 
+/// Reads an integer from a JSON number, a numeric string, or a `#text` object.
 fn scalar_u64(v: &Value) -> Option<u64> {
     match v {
         Value::Number(n) => n.as_u64(),
@@ -544,6 +562,7 @@ fn scalar_u64(v: &Value) -> Option<u64> {
     }
 }
 
+/// Reads display text from a scalar or nested `#text`, collapsing whitespace.
 fn scalar_text(v: &Value) -> Option<String> {
     scalar_text_at(v, 0)
 }
@@ -598,6 +617,7 @@ fn user_fields(data: &Value) -> (Option<String>, Option<String>) {
     }
 }
 
+/// Appends a space-separated `key=value` pair, or just the value when `key` is `None`.
 fn push_pair(out: &mut String, key: Option<&str>, value: &str) {
     if !out.is_empty() {
         out.push(' ');
@@ -633,6 +653,7 @@ fn build_message(data: &Value) -> String {
     truncate_chars(out, MAX_MESSAGE_CHARS)
 }
 
+/// Cuts at a char boundary and appends an ellipsis when `max` is exceeded.
 fn truncate_chars(s: String, max: usize) -> String {
     match s.char_indices().nth(max) {
         Some((cut, _)) => format!("{}…", s.get(..cut).unwrap_or_default()),

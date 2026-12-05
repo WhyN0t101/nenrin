@@ -14,6 +14,7 @@ use crate::model::{RecordIssue, SourceReport};
 use crate::store::{Store, StoreBuilder, StoreError};
 
 /// Running totals handed to the progress callback.
+/// Running totals for the status bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Progress {
     pub bytes_read: u64,
@@ -23,12 +24,14 @@ pub struct Progress {
 }
 
 /// A parser issue with the source it came from.
+/// A stored parser issue tagged with its source index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadIssue {
     pub source_ix: u16,
     pub issue: RecordIssue,
 }
 
+/// The result of a successful load: one store, one report per source, and flattened issues.
 #[derive(Debug)]
 pub struct Loaded {
     pub store: Store,
@@ -39,6 +42,7 @@ pub struct Loaded {
     pub issues: Vec<LoadIssue>,
 }
 
+/// Why a load failed; no partial store is returned.
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
     #[error("load cancelled")]
@@ -127,6 +131,8 @@ pub fn load_evtx<P: AsRef<Path>>(
                 true
             },
         );
+        // TWEAK: after a store error the tick cancels the ingest, so the evidence guard is not
+        // verified on this path; verify before returning if integrity matters here.
         if let Some(e) = store_err.into_inner() {
             return Err(e.into());
         }

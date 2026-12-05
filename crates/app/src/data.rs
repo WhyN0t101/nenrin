@@ -18,6 +18,7 @@ pub const UNKNOWN_TIME: &str = "unknown time";
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 
+/// A loaded store plus the identity filter result the table renders.
 pub struct Dataset {
     pub loaded: Loaded,
     pub paths: Vec<PathBuf>,
@@ -34,6 +35,7 @@ impl std::fmt::Debug for Dataset {
 }
 
 impl Dataset {
+    /// Builds the default (unfiltered) result and keeps the paths for the title bar.
     pub fn new(loaded: Loaded, paths: Vec<PathBuf>) -> Self {
         let result = loaded.store.filter(&Filter::default());
         Self {
@@ -44,28 +46,36 @@ impl Dataset {
     }
 
     /// Rows shown (all of them until the filter bar exists).
+    /// Rows shown (all of them until the filter bar exists).
     pub fn shown(&self) -> usize {
         self.result.count()
     }
 
+    /// Rows in the store, including any the filter hides.
     pub fn total(&self) -> usize {
         self.loaded.store.len()
     }
 
     /// Store row id shown at display position `pos` for `dir`.
+    /// Store row id shown at display position `pos` for `dir`.
     pub fn id_at(&self, pos: usize, dir: SortDir) -> Option<u32> {
+        // TWEAK: `FilterResult::rows` allocates a Vec for the one-element range; a direct
+        // accessor would remove this per-cell allocation.
         self.result.rows(dir, pos..pos + 1).first().copied()
     }
 
+    /// Display position of store row `id` for `dir`; binary search, no allocation.
     /// Display position of store row `id` for `dir`; binary search, no allocation.
     pub fn position_of(&self, id: u32, dir: SortDir) -> Option<usize> {
         self.loaded.store.position_of(&self.result, id, dir)
     }
 
+    /// Converts store row `id` into the strings the table shows.
     pub fn row(&self, id: u32) -> Option<Row> {
         self.loaded.store.row(id).map(|view| row_text(&view))
     }
 
+    /// Issues counted by the parser (exact), not the capped stored list.
     /// Issues counted by the parser (exact), not the capped stored list.
     pub fn issue_total(&self) -> u64 {
         self.loaded
@@ -84,6 +94,7 @@ pub fn format_instant(ns: i64) -> String {
 }
 
 /// `DOMAIN\user`, or whichever half exists.
+/// Joins a domain and user as `DOMAIN\user`, or whichever half exists.
 fn account(user: Option<&str>, domain: Option<&str>) -> String {
     match (domain, user) {
         (Some(domain), Some(user)) => format!("{domain}\\{user}"),
@@ -93,6 +104,7 @@ fn account(user: Option<&str>, domain: Option<&str>) -> String {
     }
 }
 
+/// Converts one store row into the strings the table shows.
 fn row_text(view: &RowView<'_>) -> Row {
     let time = if view.ts_status().has_instant() {
         format_instant(view.ts_utc_ns())
