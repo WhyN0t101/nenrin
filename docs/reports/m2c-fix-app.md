@@ -16,3 +16,15 @@ Changed test: only the F8 expectation above (the audit names the wording).
 ## Not verified
 
 Window behaviour of F1 and F8 and of the error border; both are added to the pending list in `docs/reports/m2c-app.md` (items 7 and 8). `FilterTracker` is tested as a unit; the shell wiring around it (debounce, spawned tasks) is not.
+
+## Bug found in the window run: slow timer of a finished filter
+
+At 1M rows, typing `4624` in Event ID gave the right result but the status bar stayed on "Filtering" with no `filter N ms`. `run_filter` starts the 150 ms slow timer for every scan; a scan faster than that called `finish()` (slow cleared), then the timer fired `mark_slow` for the same still-current generation and set `slow` with no scan left to clear it. My F1 tests did not cover a timer arriving after `finish`.
+
+Fix (`FIX: ignore the slow timer of a finished filter`): `FilterTracker` remembers the last finished generation and `mark_slow` ignores it. Test `tracker::tests::the_slow_timer_of_a_finished_scan_does_not_set_the_flag` (request, finish, mark_slow, `is_slow()` false). Break proof: removing the `finished` check fails that test; reverted. The three F1 tests still pass. Window re-check pending: repeat the 1M `4624` filter, expect `filter N ms` and no "Filtering".
+
+## Bug found in the window run: Raw XML stuck on "Reading..." after a row change
+
+With the Raw XML tab open, clicking another row left the pane on "Reading the record from the source file..." indefinitely. `Shell::select` reset `raw` to `Idle` and bumped `raw_gen`, but only `set_tab` started a load, so nothing read the new row; `Idle` and `Loading` render the same text.
+
+Fix (`FIX: load Raw XML when the selection changes on the open tab`): the table subscription now receives the window (`subscribe_in`), `select` takes it, and `select` calls `load_raw` when `inspector::raw_load_on_select(tab is Raw XML, selected)` holds. The decision is a pure function. Test `inspector::tests::selecting_another_row_with_the_raw_tab_open_starts_a_load`; break proof: the function returns `false`, the test fails; reverted. The shell wiring itself is not unit-tested. `Idle` is not reachable in the Raw XML view any more (the tab opens through `set_tab`, which loads, and a row change loads), so its text is left as is.

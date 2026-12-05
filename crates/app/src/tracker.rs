@@ -5,6 +5,8 @@
 #[derive(Debug, Default)]
 pub struct FilterTracker {
     generation: u64,
+    /// The newest generation whose scan has finished; its slow timer may still fire.
+    finished: u64,
     slow: bool,
 }
 
@@ -22,7 +24,7 @@ impl FilterTracker {
 
     /// The scan of `generation` is still running after the slow threshold.
     pub fn mark_slow(&mut self, generation: u64) {
-        if self.is_current(generation) {
+        if self.is_current(generation) && self.finished != generation {
             self.slow = true;
         }
     }
@@ -38,6 +40,7 @@ impl FilterTracker {
         if !self.is_current(generation) {
             return false;
         }
+        self.finished = generation;
         self.slow = false;
         true
     }
@@ -80,6 +83,17 @@ mod tests {
         assert!(!t.finish(old));
         assert!(t.is_slow());
         assert!(t.finish(new));
+        assert!(!t.is_slow());
+    }
+
+    #[test]
+    fn the_slow_timer_of_a_finished_scan_does_not_set_the_flag() {
+        // Window run on 1M rows: a scan under 150 ms finished, then its timer fired and left
+        // "Filtering" on for good.
+        let mut t = FilterTracker::default();
+        let scan = t.request();
+        assert!(t.finish(scan));
+        t.mark_slow(scan);
         assert!(!t.is_slow());
     }
 

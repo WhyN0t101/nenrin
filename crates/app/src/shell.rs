@@ -190,10 +190,14 @@ impl Shell {
     fn show_loaded(&mut self, data: Arc<Dataset>, window: &mut Window, cx: &mut Context<Self>) {
         let data = Arc::new(data.with_zone(self.zone));
         let timeline = cx.new(|cx| Timeline::new(Source::Data(data.clone()), window, cx));
-        let follow = cx.subscribe(&timeline, |this, _, event: &TimelineEvent, cx| {
-            let TimelineEvent::Selected(id) = event;
-            this.select(*id, cx);
-        });
+        let follow = cx.subscribe_in(
+            &timeline,
+            window,
+            |this, _, event: &TimelineEvent, window, cx| {
+                let TimelineEvent::Selected(id) = event;
+                this.select(*id, window, cx);
+            },
+        );
         self._subscriptions.truncate(1);
         self._subscriptions.push(follow);
         self.filter.reset();
@@ -304,7 +308,7 @@ impl Shell {
     }
 
     /// The table's selection changed; the inspector follows.
-    fn select(&mut self, id: Option<u32>, cx: &mut Context<Self>) {
+    fn select(&mut self, id: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected == id {
             return;
         }
@@ -312,6 +316,10 @@ impl Shell {
         self.raw = RawXml::Idle;
         self.chosen = None;
         self.raw_gen += 1;
+        // The tab stays open across rows, so nothing else would start the read for the new row.
+        if crate::inspector::raw_load_on_select(self.tab == Tab::RawXml, id) {
+            self.load_raw(window, cx);
+        }
         cx.notify();
     }
 
