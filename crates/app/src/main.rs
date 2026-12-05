@@ -6,6 +6,7 @@ mod assets;
 mod bench;
 mod data;
 mod form;
+mod inspector;
 mod loader;
 mod rows;
 mod severity;
