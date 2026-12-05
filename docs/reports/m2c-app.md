@@ -53,3 +53,5 @@ Build first: `export CARGO_TARGET_DIR="$HOME/.cache/nenrin-target"; cargo build 
 6. Non-EVTX open: Ctrl+O a text file; the table and selection stay, the status bar says `is not a readable EVTX file`.
 7. Filter dimming clears after an invalid entry (audit 7 F1): load a file, enter a slow filter (text at 1M), then type a bad Event ID (`x`) before it ends; the table must return to full opacity and the status bar must not say "Filtering".
 8. Out-of-range row cell (audit 7 F8): a row whose time is out of range shows `out of range` in the Time column, and the inspector shows the raw FILETIME with the side (before 1677 or after 2262).
+9. Raw XML across rows (fix round): select row A, open Raw XML, click row B: B's XML appears. Then move the source file away and click row C: the "Source file not found" state appears.
+10. After the slow-timer fix: repeat the 1M `4624` filter; the status bar shows `filter N ms` and no "Filtering".

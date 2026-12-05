@@ -227,6 +227,12 @@ impl MovedReason {
     }
 }
 
+/// Whether choosing another row must start the Raw XML read: the tab is already showing and a
+/// row is selected. Without it the tab keeps waiting for a load nobody started.
+pub fn raw_load_on_select(raw_tab_open: bool, selected: Option<u32>) -> bool {
+    raw_tab_open && selected.is_some()
+}
+
 /// `Rendered from chunk 12, record 48,217`.
 pub fn rendered_note(chunk_index: u32, record_id: u64) -> String {
     format!(
@@ -331,6 +337,17 @@ mod tests {
         assert_eq!(flag_words(flags), ["Partial parse"]);
         flags.insert(EventFlags::RECOVERED);
         assert_eq!(flag_words(flags), ["Recovered", "Partial parse"]);
+    }
+
+    #[test]
+    fn selecting_another_row_with_the_raw_tab_open_starts_a_load() {
+        // Window run: row A, Raw XML open, row B left the pane on "Reading..." forever.
+        assert!(raw_load_on_select(true, Some(7)));
+        assert!(!raw_load_on_select(true, None), "no row, nothing to read");
+        assert!(
+            !raw_load_on_select(false, Some(7)),
+            "loads when the tab is opened instead"
+        );
     }
 
     #[test]
