@@ -134,8 +134,8 @@ This table is the single place for the project's state. Each round has a brief i
 | M2a | Shell, themes, bundled fonts, polished table on synthetic rows; core loader | done (`94d8728`) |
 | M2b | Real `.evtx` files in the window (slice U2), Message header fix, test conformance | done (`e12de1c`); measured on the owner's screen: 60 Hz with no dropped frames, first paint 0.35 s, 101 MiB for `security.evtx` |
 | Lean pass and test audit | Dead code and duplication cut; 10 weak or trivial tests removed, 13 rewritten to spec values; release binary 238 MB to 45 MB (ADR-033) | done (`0d0cd73`) |
-| **P1 performance** | Text search, EVTX parse speed, sort-flip selection, 5M memory, startup; measured before and after | **next** (`docs/briefs/p1-performance-brief.md`) |
-| M2c | Filter bar (U3), user attribution (ADR-032), inspector with Raw XML (U4, U5), non-EVTX file keeps the previous state, Local time zone, level 0 wording | planned |
+| P1 performance | Text search, EVTX parse speed, sort-flip selection, 5M memory, startup; measured before and after | done (audit 6, no blocker; text search 5M 1.1 s to 37 ms, flip in µs, 60 Hz at 5M; `benchmarks/p1-*.md`) |
+| **M2c** | Filter bar (U3), user attribution (ADR-032), inspector with Raw XML (U4, U5), non-EVTX file keeps the previous state, Local time zone | **next** |
 | v0.1 | Light theme pass (U6), platform checklists including a Windows run (U7), release workflow (tag, Linux and Windows builds, checksums, separate debug files), parser isolation decision for evidence use | planned |
 
 Gates that stay in force: filter p50 under 50 ms at 5M; frame interval within 1.5x the refresh interval with no dropped frames; peak RSS under 1.5 GiB at 5M; no panic on hostile input; evidence unchanged after every load.
