@@ -8,6 +8,7 @@
 //! about 1.1 GB and a token index about 530 MB of postings.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use memchr::memmem;
 use rayon::prelude::*;
@@ -199,6 +200,17 @@ fn accepts(set: &Option<Vec<u32>>, value: u32) -> bool {
 impl Store {
     /// Rows matching `filter`, in ascending display order.
     pub fn filter(&self, filter: &Filter) -> FilterResult {
+        self.filter_cancellable(filter, &AtomicBool::new(false))
+            .unwrap_or_else(|| FilterResult {
+                ids: Vec::new(),
+                known: 0,
+            })
+    }
+
+    /// Like [`Store::filter`], and stops once `cancel` is set: the flag is read before each
+    /// block of 4096 candidate rows, so a cancelled scan returns `None` after at most one more
+    /// block per thread instead of finishing the whole set.
+    pub fn filter_cancellable(&self, filter: &Filter, cancel: &AtomicBool) -> Option<FilterResult> {
         let none = FilterResult {
             ids: Vec::new(),
             known: 0,
@@ -212,7 +224,7 @@ impl Store {
             .iter()
             .any(|c| c.as_ref().is_some_and(Vec::is_empty))
         {
-            return none;
+            return Some(none);
         }
         let codes = (!filter.event_codes.is_empty()).then_some(&filter.event_codes);
         let levels: Option<Vec<u16>> = (!filter.levels.is_empty())
@@ -243,13 +255,26 @@ impl Store {
         };
         // Only text search pays for threads; the facet scan alone is faster on one (P1
         // measures). Collecting the chunks in index order keeps candidate order.
+        let cancelled = || cancel.load(Ordering::Relaxed);
         let ids: Vec<u32> = match text {
-            None => candidates.iter().copied().filter(|&r| facets(r)).collect(),
+            None => {
+                let mut ids = Vec::new();
+                for block in candidates.chunks(4096) {
+                    if cancelled() {
+                        return None;
+                    }
+                    ids.extend(block.iter().copied().filter(|&r| facets(r)));
+                }
+                ids
+            }
             Some(text) => candidates
                 .par_chunks(4096)
                 .map_init(
                     || text.clone(),
                     |text, chunk| {
+                        if cancelled() {
+                            return Vec::new();
+                        }
                         chunk
                             .iter()
                             .copied()
@@ -260,13 +285,16 @@ impl Store {
                 .collect::<Vec<_>>()
                 .concat(),
         };
+        if cancelled() {
+            return None;
+        }
         // Known rows precede the rest in `order`, and filtering keeps that order.
         let known = ids.partition_point(|&row| {
             self.ts_status
                 .get(row as usize)
                 .is_some_and(|st| st.has_instant())
         });
-        FilterResult { ids, known }
+        Some(FilterResult { ids, known })
     }
 
     /// Display position of row `id` within `result` for `dir`, or `None` when `result` does not
