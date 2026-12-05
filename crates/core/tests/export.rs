@@ -502,3 +502,87 @@ fn a_manifest_that_would_replace_an_input_is_refused() {
     assert_eq!(std::fs::read(&evidence).expect("read"), b"evidence bytes");
     assert!(!out.exists());
 }
+
+/// Runs an export of five rows to `out`; `progress` runs while the export is under way.
+fn export_five(
+    out: &Path,
+    overwrite: bool,
+    progress: &dyn Fn(u64, u64),
+) -> Result<nenrin_core::export::ExportOutcome, ExportError> {
+    let store = five_rows();
+    let result = store.filter(&Filter::default());
+    let fp = fingerprint();
+    let sources = [ExportSource {
+        path: Path::new(SRC),
+        fingerprint: &fp,
+    }];
+    export(
+        &ExportRequest {
+            store: &store,
+            result: &result,
+            filter: &Filter::default(),
+            dir: SortDir::Asc,
+            zone: "UTC",
+            sources: &sources,
+            format: Format::Csv,
+            output: out,
+            overwrite,
+        },
+        &AtomicBool::new(false),
+        progress,
+    )
+}
+
+#[test]
+fn a_file_that_appears_while_the_export_runs_is_not_replaced() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = tmp.path().join("e.csv");
+    let manifest = manifest_path(&out);
+    // The user saves a file with this name after the export started.
+    let appear = |_: u64, _: u64| {
+        if !out.exists() {
+            std::fs::write(&out, b"saved meanwhile").expect("write");
+        }
+    };
+    assert!(matches!(
+        export_five(&out, false, &appear),
+        Err(ExportError::Exists(_))
+    ));
+    assert_eq!(std::fs::read(&out).expect("read"), b"saved meanwhile");
+    assert!(!manifest.exists(), "no manifest for an export that failed");
+    // The same for a manifest that appears: the output must not be left behind either.
+    std::fs::remove_file(&out).expect("remove");
+    let appear_manifest = |_: u64, _: u64| {
+        if !manifest.exists() {
+            std::fs::write(&manifest, b"saved meanwhile").expect("write");
+        }
+    };
+    assert!(matches!(
+        export_five(&out, false, &appear_manifest),
+        Err(ExportError::Exists(_))
+    ));
+    assert_eq!(std::fs::read(&manifest).expect("read"), b"saved meanwhile");
+    assert!(!out.exists(), "no output for an export that failed");
+    let names: Vec<_> = std::fs::read_dir(tmp.path())
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(names.len(), 1, "no temporary file left: {names:?}");
+}
+
+#[test]
+fn a_temporary_name_that_is_taken_is_never_written_into() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = tmp.path().join("e.csv");
+    // The temporary name is `.<name>.<pid>.tmp` beside the output.
+    let taken = tmp
+        .path()
+        .join(format!(".e.csv.{}.tmp", std::process::id()));
+    std::fs::write(&taken, b"someone else's file").expect("write");
+    assert!(matches!(
+        export_five(&out, false, &|_, _| {}),
+        Err(ExportError::Io { .. })
+    ));
+    assert_eq!(std::fs::read(&taken).expect("read"), b"someone else's file");
+    assert!(!out.exists());
+}

@@ -122,18 +122,81 @@ pub fn export(
     let manifest_text = manifest_json(req, rows, &sha256);
     let manifest_tmp = TempFile::create(&manifest)?;
     manifest_tmp.write_all(manifest_text.as_bytes())?;
-    data.persist(req.output)?;
-    if let Err(e) = manifest_tmp.persist(&manifest) {
-        // Neither file stays when the pair cannot be completed.
-        let _ = fs::remove_file(req.output);
-        return Err(e);
-    }
+    place_pair(
+        [(&data, req.output), (&manifest_tmp, &manifest)],
+        req.overwrite,
+    )?;
     Ok(ExportOutcome {
         rows,
         sha256,
         output: req.output.to_path_buf(),
         manifest,
     })
+}
+
+/// A name next to `target` for a file that is only kept until the swap is done.
+fn side_name(target: &Path, tag: &str) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(target.file_name().unwrap_or_default());
+    name.push(format!(".{}.{tag}", std::process::id()));
+    target.with_file_name(name)
+}
+
+fn io_at(path: &Path) -> impl FnOnce(io::Error) -> ExportError + '_ {
+    move |source| ExportError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// Moves each finished temporary file onto its target, as one step that either completes or
+/// leaves the targets as they were.
+///
+/// Without `overwrite` the name is claimed with an exclusive create right before the rename, so
+/// a file that appeared while the export ran (minutes at 1M rows) is never replaced. With
+/// `overwrite` an old file is renamed aside first and only deleted once every new file is in
+/// place; on a failure the old files come back and the new ones are removed.
+fn place_pair(files: [(&TempFile, &Path); 2], overwrite: bool) -> Result<(), ExportError> {
+    let mut claimed: Vec<&Path> = Vec::new();
+    let mut aside: Vec<(PathBuf, &Path)> = Vec::new();
+    let mut placed: Vec<&Path> = Vec::new();
+    let result = (|| {
+        for (_, target) in files {
+            if overwrite {
+                if target.exists() {
+                    let backup = side_name(target, "old");
+                    fs::rename(target, &backup).map_err(io_at(target))?;
+                    aside.push((backup, target));
+                }
+            } else {
+                match OpenOptions::new().write(true).create_new(true).open(target) {
+                    Ok(_) => claimed.push(target),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        return Err(ExportError::Exists(target.to_path_buf()));
+                    }
+                    Err(e) => return Err(io_at(target)(e)),
+                }
+            }
+        }
+        for (temp, target) in files {
+            fs::rename(&temp.path, target).map_err(io_at(target))?;
+            placed.push(target);
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for target in placed.iter().chain(&claimed) {
+            let _ = fs::remove_file(target);
+        }
+        for (backup, target) in &aside {
+            let _ = fs::rename(backup, target);
+        }
+    } else {
+        for (backup, _) in &aside {
+            let _ = fs::remove_file(backup);
+        }
+    }
+    result
 }
 
 /// Same file, as far as the operating system can tell; a path that does not exist yet is
@@ -200,14 +263,6 @@ impl TempFile {
         file.write_all(bytes)
             .and_then(|()| file.sync_all())
             .map_err(|e| self.io_error(e))
-    }
-
-    /// Moves the finished file to `target`.
-    fn persist(&self, target: &Path) -> Result<(), ExportError> {
-        fs::rename(&self.path, target).map_err(|source| ExportError::Io {
-            path: target.to_path_buf(),
-            source,
-        })
     }
 }
 
@@ -548,4 +603,48 @@ fn manifest_json(req: &ExportRequest<'_>, rows: u64, sha256: &[u8; 32]) -> Strin
     });
     // Serialising a `Value` cannot fail.
     serde_json::to_string_pretty(&manifest).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pair_that_cannot_be_completed_leaves_the_old_files_in_place() {
+        let tmp = std::env::temp_dir().join(format!("nenrin-pair-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("dir");
+        let (out, man) = (tmp.join("e.csv"), tmp.join("e.csv.manifest.json"));
+        fs::write(&out, b"old output").expect("write");
+        fs::write(&man, b"old manifest").expect("write");
+        let data = TempFile::create(&out).expect("temp");
+        data.write_all(b"new output").expect("write");
+        let manifest = TempFile::create(&man).expect("temp");
+        manifest.write_all(b"new manifest").expect("write");
+        // The second rename fails because its source is gone.
+        fs::remove_file(&manifest.path).expect("remove");
+        let result = place_pair([(&data, &out), (&manifest, &man)], true);
+        assert!(matches!(result, Err(ExportError::Io { .. })));
+        assert_eq!(fs::read(&out).expect("read"), b"old output");
+        assert_eq!(fs::read(&man).expect("read"), b"old manifest");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_completed_pair_replaces_both_and_keeps_no_backup() {
+        let tmp = std::env::temp_dir().join(format!("nenrin-pair-ok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("dir");
+        let (out, man) = (tmp.join("e.csv"), tmp.join("e.csv.manifest.json"));
+        fs::write(&out, b"old output").expect("write");
+        let data = TempFile::create(&out).expect("temp");
+        data.write_all(b"new output").expect("write");
+        let manifest = TempFile::create(&man).expect("temp");
+        manifest.write_all(b"new manifest").expect("write");
+        place_pair([(&data, &out), (&manifest, &man)], true).expect("place");
+        assert_eq!(fs::read(&out).expect("read"), b"new output");
+        assert_eq!(fs::read(&man).expect("read"), b"new manifest");
+        assert_eq!(fs::read_dir(&tmp).expect("dir").count(), 2);
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }
