@@ -147,7 +147,7 @@ impl Shell {
                 .child(text)
                 .into_any_element()
         };
-        let list = match (&self.dataset, &self.group_counts) {
+        let list = match (&self.dataset, &self.group_run.counts) {
             (None, _) => empty("No events to group."),
             (Some(data), _) if data.shown() == 0 => empty("No events to group."),
             (Some(_), None) => empty("Counting\u{2026}"),
@@ -231,7 +231,7 @@ impl Shell {
             .child(chooser)
             .child(
                 div()
-                    .when(self.group_busy, |this| {
+                    .when(self.group_run.busy, |this| {
                         this.opacity(crate::theme::DIMMED_TABLE_OPACITY)
                     })
                     .child(list),

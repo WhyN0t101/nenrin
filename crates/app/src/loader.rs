@@ -148,7 +148,13 @@ fn spawn_with(
         })
         .map(|loaded| match rejection(&loaded, &paths) {
             Some(reason) => Err(reason),
-            None => Ok(Arc::new(Dataset::new(loaded, paths))),
+            None => Ok(Dataset::first(loaded, paths, &worker_cancel).map(Arc::new)),
+        })
+        // A cancel during the first scan ends the load like a cancel during the parse.
+        .and_then(|checked| match checked {
+            Ok(Some(data)) => Ok(Ok(data)),
+            Ok(None) => Err(LoadError::Cancelled),
+            Err(reason) => Ok(Err(reason)),
         });
         // The receiver is gone when the window closed; nothing left to tell.
         let _ = tx.send(outcome);
@@ -257,6 +263,37 @@ mod tests {
             issue.code.to_string(),
             "the parser program was not found or could not be started; the source was not read"
         );
+    }
+
+    #[test]
+    fn a_load_ends_with_one_result_and_the_strips_histogram_from_the_same_scan() {
+        // Audit 8a F1: a second scan after the load put two 20 MB results in memory at 5M.
+        let data = loaded(wait(&spawn(vec![fixture("new-user-security.evtx")])));
+        let histogram = data
+            .first_histogram()
+            .expect("histogram from the first scan");
+        assert_eq!(
+            histogram.counts.iter().sum::<u64>() + histogram.without_time,
+            data.total() as u64
+        );
+        assert_eq!(data.shown(), data.total());
+        assert_eq!(data.filter(), &nenrin_core::filter::Filter::default());
+    }
+
+    #[test]
+    fn a_cancel_during_the_first_scan_is_a_cancelled_load() {
+        let handle = spawn_with(
+            vec![fixture("new-user-security.evtx")],
+            |paths, cancel, p| {
+                let loaded = load_evtx_with(paths, cancel, p, ParserMode::Worker, &host_config())?;
+                cancel.store(true, Ordering::Relaxed);
+                Ok(loaded)
+            },
+        );
+        assert!(matches!(
+            wait(&handle),
+            Finished::Failed(LoadError::Cancelled)
+        ));
     }
 
     #[test]

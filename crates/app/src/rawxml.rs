@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use nenrin_core::{
-    host::ParserMode,
+    host::{HostConfig, ParserMode},
     ipc::SourceCheck,
     model::Locator,
     raw_xml::{self, RawXmlError},
@@ -20,6 +20,11 @@ use crate::{
 /// user picked another copy. The original is checked by size and mtime; a chosen file by size
 /// and SHA-256 on the handle that is read, so it cannot change between check and read (F6).
 pub fn load(data: &Dataset, id: u32, chosen: Option<&Path>) -> RawXml {
+    load_with(&loader::host_config(), data, id, chosen)
+}
+
+/// [`load`] with an explicit worker setup, so a test can point it at a worker that is not there.
+fn load_with(config: &HostConfig, data: &Dataset, id: u32, chosen: Option<&Path>) -> RawXml {
     let Some(view) = data.loaded.store.row(id) else {
         return RawXml::Failed("this row is not in the store".into());
     };
@@ -38,14 +43,7 @@ pub fn load(data: &Dataset, id: u32, chosen: Option<&Path>) -> RawXml {
     } else {
         SourceCheck::SizeAndMtime
     };
-    let result = raw_xml::raw_xml_with(
-        ParserMode::Worker,
-        &loader::host_config(),
-        path,
-        &locator,
-        recorded,
-        check,
-    );
+    let result = raw_xml::raw_xml_with(ParserMode::Worker, config, path, &locator, recorded, check);
     match result {
         Ok(xml) => {
             let event_record_id = xml_event_record_id(&xml);
@@ -117,6 +115,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         panic!("fixture did not load");
+    }
+
+    #[test]
+    fn raw_xml_goes_through_the_worker_never_the_ui_process() {
+        // ADR-009, audit 8b W3: with no worker to start, the answer is the worker-not-found
+        // sentence; an in-process read would return the XML.
+        let data = load_fixture("new-user-security.evtx");
+        let id = data
+            .id_at(0, nenrin_core::filter::SortDir::Asc)
+            .expect("a row");
+        let config = HostConfig {
+            worker_path: Some(PathBuf::from("/nonexistent/nenrin-parser")),
+            ..HostConfig::default()
+        };
+        match load_with(&config, &data, id, None) {
+            RawXml::Failed(message) => assert!(
+                message.starts_with(
+                    "the parser program was not found or could not be started; the source was not read"
+                ),
+                "{message}"
+            ),
+            other => panic!("expected the worker-not-found failure, got {other:?}"),
+        }
     }
 
     #[test]
