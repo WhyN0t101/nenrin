@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
@@ -106,6 +107,44 @@ pub fn fingerprint_file(path: &Path) -> Result<Fingerprint, HashError> {
     })
 }
 
+/// Like [`fingerprint_file`], for a caller that must stay responsive: `cancel` is read before
+/// every block (`None` when it was set), and at most the size the file has when it is opened
+/// is read, so a file that keeps growing cannot make the pass endless.
+pub fn fingerprint_file_until(
+    path: &Path,
+    cancel: &AtomicBool,
+) -> Result<Option<Fingerprint>, HashError> {
+    let io_err = |source| HashError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut file = File::open(path).map_err(io_err)?;
+    let meta = file.metadata().map_err(io_err)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0_u8; READ_BUF];
+    let mut size = 0_u64;
+    while size < meta.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let room = usize::try_from(meta.len() - size).map_or(buf.len(), |r| r.min(buf.len()));
+        let n = file
+            .read(buf.get_mut(..room).unwrap_or_default())
+            .map_err(io_err)?;
+        if n == 0 {
+            break;
+        }
+        // read() never returns more than the slice it was given.
+        hasher.update(buf.get(..n).unwrap_or_default());
+        size += n as u64;
+    }
+    Ok(Some(Fingerprint {
+        size,
+        mtime: meta.modified().ok(),
+        sha256: hasher.finalize().into(),
+    }))
+}
+
 /// Records the fingerprint before parsing and checks it again after (ADR-028).
 #[derive(Debug)]
 pub struct EvidenceGuard {
@@ -165,6 +204,18 @@ mod tests {
         f.write_all(content).expect("write");
         f.flush().expect("flush");
         f
+    }
+
+    #[test]
+    fn the_cancellable_pass_gives_the_same_fingerprint_and_stops_when_cancelled() {
+        let f = temp_with(b"abc");
+        let fp = fingerprint_file_until(f.path(), &AtomicBool::new(false))
+            .expect("fingerprint")
+            .expect("not cancelled");
+        assert_eq!(fp.sha256_hex(), ABC_SHA256);
+        assert_eq!(fp.size, 3);
+        let stopped = fingerprint_file_until(f.path(), &AtomicBool::new(true)).expect("no error");
+        assert!(stopped.is_none());
     }
 
     #[test]

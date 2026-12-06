@@ -288,10 +288,11 @@ impl<'a> Dec<'a> {
             Ok(None)
         }
     }
-    /// A count that cannot exceed the bytes left, so `with_capacity` stays bounded.
-    fn count(&mut self) -> Result<usize, IpcError> {
+    /// A count of items that each take at least `min_item` bytes: it cannot exceed the bytes
+    /// left divided by that, so a lying count cannot ask for more memory than the frame holds.
+    fn count(&mut self, min_item: usize) -> Result<usize, IpcError> {
         let n = self.u32()? as usize;
-        if n > self.0.len() {
+        if n.saturating_mul(min_item) > self.0.len() {
             return Err(IpcError::Malformed("count is larger than the message"));
         }
         Ok(n)
@@ -381,7 +382,7 @@ fn issue_severity_from(v: u8) -> Result<IssueSeverity, IpcError> {
     })
 }
 
-const ISSUE_CODES: [IssueCode; 14] = [
+const ISSUE_CODES: [IssueCode; 15] = [
     IssueCode::ChunkInvalid,
     IssueCode::ChunkPanic,
     IssueCode::ChunkChecksum,
@@ -396,6 +397,7 @@ const ISSUE_CODES: [IssueCode; 14] = [
     IssueCode::WorkerMemoryLimit,
     IssueCode::WorkerProtocol,
     IssueCode::WorkerNotFound,
+    IssueCode::WorkerTimedOut,
 ];
 
 fn issue_code_tag(c: IssueCode) -> u8 {
@@ -660,8 +662,9 @@ fn decode_report(d: &mut Dec<'_>) -> Result<SourceReport, IpcError> {
     let chunks_skipped = d.u64()?;
     let chunks_empty = d.u64()?;
     let status = source_status_from(d.u8()?)?;
-    let n = d.count()?;
-    let mut issues = Vec::with_capacity(n);
+    // severity, code, two option flags and the message length.
+    let n = d.count(1 + 1 + 1 + 1 + 4)?;
+    let mut issues = Vec::new();
     for _ in 0..n {
         issues.push(RecordIssue {
             severity: issue_severity_from(d.u8()?)?,
@@ -671,7 +674,8 @@ fn decode_report(d: &mut Dec<'_>) -> Result<SourceReport, IpcError> {
             message: d.str()?,
         });
     }
-    let n = d.count()?;
+    // code and u64.
+    let n = d.count(1 + 8)?;
     let mut issue_counts = BTreeMap::new();
     for _ in 0..n {
         issue_counts.insert(issue_code_from(d.u8()?)?, d.u64()?);
@@ -726,8 +730,8 @@ fn decode_source_error(d: &mut Dec<'_>) -> Result<SourceError, IpcError> {
             source: io::Error::other(d.str()?),
         }),
         SRC_CHANGED => {
-            let n = d.count()?;
-            let mut changes = Vec::with_capacity(n);
+            let n = d.count(1)?;
+            let mut changes = Vec::new();
             for _ in 0..n {
                 changes.push(match d.u8()? {
                     0 => Change::Size,
@@ -1218,6 +1222,31 @@ mod tests {
         assert!(matches!(
             read_response(&mut frame(&body).as_slice()),
             Err(IpcError::Malformed(_))
+        ));
+    }
+
+    /// A frame of 16 MiB that claims 8 M issues: each issue takes at least 8 bytes, so the
+    /// frame can hold 2 M at most. Bounding the count by the bytes left alone would let it
+    /// pass and reserve gigabytes; run under `ulimit -v` to see that nothing large is asked.
+    #[test]
+    fn a_count_larger_than_the_frame_can_hold_is_refused_without_a_large_allocation() {
+        let mut body = vec![RES_DONE];
+        body.extend_from_slice(&[0; 16 + 48 + 1]);
+        body.extend_from_slice(&8_000_000_u32.to_le_bytes());
+        body.resize(MAX_FRAME as usize, 0);
+        assert!(matches!(
+            read_response(&mut frame(&body).as_slice()),
+            Err(IpcError::Malformed("count is larger than the message"))
+        ));
+        // The same count with room for every item passes the bound (and then fails on the
+        // fields, which are zeros here, with another error).
+        let mut roomy = vec![RES_DONE];
+        roomy.extend_from_slice(&[0; 16 + 48 + 1]);
+        roomy.extend_from_slice(&2_u32.to_le_bytes());
+        roomy.resize(roomy.len() + 16, 0);
+        assert!(!matches!(
+            read_response(&mut frame(&roomy).as_slice()),
+            Err(IpcError::Malformed("count is larger than the message"))
         ));
     }
 }

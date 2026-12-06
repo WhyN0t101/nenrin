@@ -139,6 +139,8 @@ pub enum IssueCode {
     WorkerProtocol,
     /// The worker program could not be found or started; the source has no records.
     WorkerNotFound,
+    /// The worker said nothing for too long and was stopped; the source is partial.
+    WorkerTimedOut,
 }
 
 impl std::fmt::Display for IssueCode {
@@ -164,6 +166,9 @@ impl std::fmt::Display for IssueCode {
             }
             Self::WorkerNotFound => {
                 "the parser program was not found or could not be started; the source was not read"
+            }
+            Self::WorkerTimedOut => {
+                "the parser process stopped answering and was stopped; the source is partial"
             }
         })
     }
@@ -229,6 +234,10 @@ mod tests {
         assert_eq!(
             IssueCode::WorkerNotFound.to_string(),
             "the parser program was not found or could not be started; the source was not read"
+        );
+        assert_eq!(
+            IssueCode::WorkerTimedOut.to_string(),
+            "the parser process stopped answering and was stopped; the source is partial"
         );
         for (code, text) in [
             (

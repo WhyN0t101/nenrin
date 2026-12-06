@@ -242,25 +242,27 @@ fn a_worker_that_writes_garbage_is_a_protocol_error() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_worker_over_its_memory_cap_is_reported_as_a_memory_limit() {
-    // Measured (benchmarks/r1-core.md): this file needs a little over 4 MiB of heap in the
-    // worker, so a 4 MiB cap stops it, late in the parse.
+    // Measured with this file (benchmarks/r1-fix-core.md): at 2 MiB the worker panics before
+    // reading (exit 101), at 3 MiB an allocation aborts it, at 4 MiB it parses everything and
+    // fails late, from 5 MiB it succeeds. 3 MiB is the middle of the only window that gives
+    // the abort. The classification itself is also tested with a scripted abort
+    // (`tests/fake_worker.rs`), which does not depend on the allocator.
     let Some(path) = sample(BIG) else {
         return;
     };
     let cfg = HostConfig {
-        memory_limit: 4 << 20,
+        memory_limit: 3 << 20,
         ..config()
     };
     let (events, report) = via_worker(&path, &cfg);
-    assert!(
-        !events.is_empty(),
-        "the worker got part-way before the cap stopped it"
-    );
+    // How far it got before the cap stopped it is not the point and varies.
+    let _ = events;
     assert_eq!(report.status, SourceStatus::Partial);
     assert_eq!(
         report.issue_counts.get(&IssueCode::WorkerMemoryLimit),
         Some(&1)
     );
+    assert!(report.issues[0].message.contains("probably"));
 }
 
 #[test]
@@ -356,6 +358,7 @@ fn worker_exits_when_stdin_closes_even_if_it_is_blocked_writing() {
     use std::process::{Command, Stdio};
     let Some(big) = sample(BIG) else { return };
     let mut worker = Command::new(env!("CARGO_BIN_EXE_nenrin-parser"))
+        .arg("--memory-limit=2147483648")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -380,4 +383,23 @@ fn worker_exits_when_stdin_closes_even_if_it_is_blocked_writing() {
         worker.try_wait().expect("wait").is_some()
     });
     drop(worker.stdout.take());
+}
+
+#[test]
+fn a_worker_without_a_usable_memory_cap_refuses_to_run() {
+    use std::process::{Command, Stdio};
+    for args in [
+        &[][..],
+        &["--memory-limit=lots"][..],
+        &["--memory-limit="][..],
+    ] {
+        let status = Command::new(env!("CARGO_BIN_EXE_nenrin-parser"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()
+            .expect("spawn worker");
+        // 3 is the "memory cap cannot be applied" exit status.
+        assert_eq!(status.code(), Some(3), "{args:?}");
+    }
 }

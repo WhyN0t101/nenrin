@@ -15,11 +15,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::evtx_source::{IngestParams, IngestTick, SourceError};
-use crate::hash::{Fingerprint, fingerprint_file};
+use crate::evtx_source::{IngestParams, IngestTick, MAX_MESSAGE_CHARS, SourceError};
+use crate::hash::{Fingerprint, fingerprint_file_until};
 use crate::ipc::{self, IpcError, Request, Response, SourceCheck};
 use crate::model::{
     Event, IssueCode, IssueSeverity, Locator, PARSER_VERSION, RecordIssue, SourceReport,
@@ -44,6 +43,11 @@ pub struct HostConfig {
     /// The worker program; `None` means next to the running executable.
     pub worker_path: Option<PathBuf>,
     pub memory_limit: u64,
+    /// How long a started worker may take to say `Hello`.
+    pub hello_timeout: Duration,
+    /// How long a worker may say nothing during a request before it is killed. It covers the
+    /// worker's hashing of the whole input, which sends nothing until it is done.
+    pub silence_timeout: Duration,
     /// Receives the process id of each worker started; for tests that kill or watch it.
     pub pid_sink: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
 }
@@ -53,6 +57,8 @@ impl Default for HostConfig {
         Self {
             worker_path: None,
             memory_limit: DEFAULT_MEMORY_LIMIT,
+            hello_timeout: HELLO_TIMEOUT,
+            silence_timeout: SILENCE_TIMEOUT,
             pid_sink: None,
         }
     }
@@ -94,6 +100,13 @@ enum Msg {
 /// Events per hand-over; any other message ends the batch at once.
 const BATCH: usize = 256;
 const POLL: Duration = Duration::from_millis(50);
+/// A worker starts and says `Hello` in milliseconds; 10 s leaves room for a loaded machine.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest legitimate silence: the worker hashes the whole input before `Started`, then sends
+/// something at least once per chunk. Measured on the 30 MB sample (hash included): 22 ms
+/// at most between two messages (`benchmarks/r1-fix-core.md`). 60 s is about 2,700 times that
+/// and covers hashing tens of GB at the measured rate.
+pub const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a worker may take to stop after `Cancel` before it is killed.
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
@@ -102,7 +115,6 @@ struct Worker {
     child: Child,
     stdin: Option<ChildStdin>,
     rx: Receiver<Msg>,
-    reader: Option<JoinHandle<()>>,
     #[cfg(windows)]
     _job: limits::Job,
 }
@@ -148,13 +160,12 @@ impl Worker {
             return Err(not_found("the parser pipes could not be opened".into()));
         };
         let (tx, rx) = sync_channel(64);
-        let reader =
-            std::thread::spawn(move || read_loop(BufReader::with_capacity(1 << 18, stdout), &tx));
+        // Never joined, see `Drop`.
+        std::thread::spawn(move || read_loop(BufReader::with_capacity(1 << 18, stdout), &tx));
         Ok(Self {
             child,
             stdin: Some(stdin),
             rx,
-            reader: Some(reader),
             #[cfg(windows)]
             _job: job,
         })
@@ -212,9 +223,12 @@ impl Drop for Worker {
         self.stdin = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        // The reader may be blocked sending into a full channel; with the receiver gone its
+        // send fails and it returns.
+        drop(std::mem::replace(&mut self.rx, sync_channel(0).1));
+        // The reader is not joined: a descendant of a hostile worker may hold the pipe open,
+        // and the reader would then block in `read` for as long as it likes. With the
+        // receiver gone it ends at its next `send` or at end of file.
     }
 }
 
@@ -258,7 +272,7 @@ fn classify_exit(status: Option<ExitStatus>) -> WorkerFailure {
         if status.signal() == Some(6) {
             return WorkerFailure::new(
                 IssueCode::WorkerMemoryLimit,
-                "the process aborted (signal 6), the way it does when an allocation fails",
+                "the process aborted (signal 6); probably an allocation failed at its memory limit, but any other abort looks the same",
             );
         }
     }
@@ -304,11 +318,12 @@ fn run(
         Ok(w) => w,
         Err(f) => return RunEnd::Failed(f),
     };
-    if let Err(e) = worker.send(req) {
-        return RunEnd::Failed(worker.diagnose(Some(e)));
-    }
+    // A write error means the worker is already gone, and what it printed before that is
+    // still in the pipe: the read loop below turns it into the failure, as for a cancel.
+    let _ = worker.send(req);
     let mut said_hello = false;
     let mut cancel_sent: Option<Instant> = None;
+    let mut last_heard = Instant::now();
     loop {
         let msg = worker.rx.recv_timeout(POLL);
         match msg {
@@ -338,6 +353,8 @@ fn run(
                         }
                     }
                 }
+                // A slow handler is not the worker's silence.
+                last_heard = Instant::now();
             }
             Ok(Msg::End(err)) => {
                 return if cancel_sent.is_some() {
@@ -346,7 +363,20 @@ fn run(
                     RunEnd::Failed(worker.diagnose(err))
                 };
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                let (limit, what) = if said_hello {
+                    (cfg.silence_timeout, "no message")
+                } else {
+                    (cfg.hello_timeout, "no hello")
+                };
+                if cancel_sent.is_none() && last_heard.elapsed() > limit {
+                    let _ = worker.child.kill();
+                    return RunEnd::Failed(WorkerFailure::new(
+                        IssueCode::WorkerTimedOut,
+                        format!("{what} for {} s", limit.as_secs_f32()),
+                    ));
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => {
                 return RunEnd::Failed(worker.diagnose(None));
             }
@@ -414,8 +444,9 @@ pub fn parse_source(
         |resp| {
             match resp {
                 Response::Started(fp) => started.set(Some(fp)),
-                Response::Event(event) => {
+                Response::Event(mut event) => {
                     events.set(events.get() + 1);
+                    clamp_event(&mut event);
                     sink(*event);
                 }
                 Response::Progress(t) => {
@@ -427,7 +458,11 @@ pub fn parse_source(
                     report,
                     fingerprint,
                 } => {
-                    outcome = Some(Ok((*report, fingerprint)));
+                    let mut report = *report;
+                    for issue in &mut report.issues {
+                        clamp(&mut issue.message);
+                    }
+                    outcome = Some(Ok((report, fingerprint)));
                     return Ok(Step::Stop);
                 }
                 Response::SourceFailed(e) => {
@@ -447,21 +482,63 @@ pub fn parse_source(
     match end {
         RunEnd::Stopped => outcome.unwrap_or(Err(SourceError::Cancelled)),
         RunEnd::Cancelled => Err(SourceError::Cancelled),
-        RunEnd::Failed(failure) => partial(path, started.take(), events.get(), &failure),
+        RunEnd::Failed(failure) => partial(path, started.take(), events.get(), &failure, cancel),
     }
 }
 
+/// Longest string the host keeps from the worker: the longest message the parser builds
+/// ([`MAX_MESSAGE_CHARS`] and its ellipsis). A frame may carry 16 MiB per string, so the host
+/// does not trust the worker to have cut.
+const MAX_WORKER_CHARS: usize = MAX_MESSAGE_CHARS + 1;
+
+fn clamp(s: &mut String) {
+    if let Some((cut, _)) = s.char_indices().nth(MAX_WORKER_CHARS) {
+        s.truncate(cut);
+    }
+}
+
+fn clamp_event(event: &mut Event) {
+    let fields = [
+        &mut event.provider,
+        &mut event.channel,
+        &mut event.host,
+        &mut event.user,
+        &mut event.domain,
+    ];
+    for text in fields.into_iter().flatten() {
+        clamp(text);
+    }
+    clamp(&mut event.message);
+}
+
 /// One partial source for a worker that failed: what arrived stays, the failure is counted.
+///
+/// Hashing is not parsing, so the host may fingerprint the file when the worker died before it
+/// could say. That pass stops on `cancel`, reads no more than the file's size at the start, and
+/// when the file cannot be read any more the source keeps the worker's failure and gets an
+/// empty fingerprint (size 0, hash all zeros) instead of failing the whole load.
 fn partial(
     path: &Path,
     started: Option<Fingerprint>,
     events: u64,
     failure: &WorkerFailure,
+    cancel: &AtomicBool,
 ) -> Result<(SourceReport, Fingerprint), SourceError> {
-    // Hashing is not parsing, so the host may do it when the worker died before it could say.
+    let mut failure = failure.clone();
     let fingerprint = match started {
         Some(fp) => fp,
-        None => fingerprint_file(path).map_err(SourceError::from)?,
+        None => match fingerprint_file_until(path, cancel) {
+            Ok(Some(fp)) => fp,
+            Ok(None) => return Err(SourceError::Cancelled),
+            Err(e) => {
+                failure.detail = format!("{}; the file could not be read: {e}", failure.detail);
+                Fingerprint {
+                    size: 0,
+                    mtime: None,
+                    sha256: [0; 32],
+                }
+            }
+        },
     };
     let mut issue_counts = std::collections::BTreeMap::new();
     issue_counts.insert(failure.code, 1);
@@ -531,5 +608,47 @@ pub fn raw_xml(
             "cancelled",
         ))),
         RunEnd::Failed(f) => Err(worker(f)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failure() -> WorkerFailure {
+        WorkerFailure::new(IssueCode::WorkerCrashed, "test")
+    }
+
+    #[test]
+    fn clamping_keeps_what_the_parser_may_send_and_cuts_the_rest() {
+        // The parser builds at most MAX_MESSAGE_CHARS characters and an ellipsis.
+        let mut ok = "é".repeat(256) + "…";
+        let before = ok.clone();
+        clamp(&mut ok);
+        assert_eq!(ok, before);
+        let mut long = "é".repeat(100_000);
+        clamp(&mut long);
+        assert_eq!(long.chars().count(), 257);
+    }
+
+    #[test]
+    fn a_cancelled_fallback_hash_is_a_cancel_not_a_report() {
+        let file = std::env::temp_dir().join(format!("nenrin-partial-{}", std::process::id()));
+        std::fs::write(&file, b"abc").expect("write");
+        let result = partial(&file, None, 0, &failure(), &AtomicBool::new(true));
+        let _ = std::fs::remove_file(&file);
+        assert!(matches!(result, Err(SourceError::Cancelled)));
+    }
+
+    #[test]
+    fn a_file_that_is_gone_keeps_the_worker_failure_as_a_partial_source() {
+        let gone = std::env::temp_dir().join(format!("nenrin-gone-{}", std::process::id()));
+        let (report, fingerprint) =
+            partial(&gone, None, 7, &failure(), &AtomicBool::new(false)).expect("a partial source");
+        assert_eq!(report.status, SourceStatus::Partial);
+        assert_eq!(report.records_ok, 7);
+        assert_eq!(report.issue_counts.get(&IssueCode::WorkerCrashed), Some(&1));
+        assert_eq!(fingerprint.size, 0);
+        assert!(report.issues[0].message.contains("could not be read"));
     }
 }
