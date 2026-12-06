@@ -4379,7 +4379,7 @@ dependencies = [
 
 [[package]]
 name = "nenrin-app"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "jiff 0.2.46",
@@ -4388,7 +4388,7 @@ dependencies = [
 
 [[package]]
 name = "nenrin-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "evtx",
  "insta",
@@ -4407,7 +4407,7 @@ dependencies = [
 
 [[package]]
 name = "nenrin-parser"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "nenrin-core",
 ]
