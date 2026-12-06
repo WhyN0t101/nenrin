@@ -382,7 +382,7 @@ fn issue_severity_from(v: u8) -> Result<IssueSeverity, IpcError> {
     })
 }
 
-const ISSUE_CODES: [IssueCode; 14] = [
+const ISSUE_CODES: [IssueCode; 15] = [
     IssueCode::ChunkInvalid,
     IssueCode::ChunkPanic,
     IssueCode::ChunkChecksum,
@@ -397,6 +397,7 @@ const ISSUE_CODES: [IssueCode; 14] = [
     IssueCode::WorkerMemoryLimit,
     IssueCode::WorkerProtocol,
     IssueCode::WorkerNotFound,
+    IssueCode::WorkerTimedOut,
 ];
 
 fn issue_code_tag(c: IssueCode) -> u8 {

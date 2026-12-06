@@ -57,6 +57,20 @@ fn script(dir: &Path, bytes: &[u8], then: &str) -> PathBuf {
     path
 }
 
+/// A worker that prints each part, then waits `pause` seconds before the next one.
+fn script_parts(dir: &Path, parts: &[Vec<u8>], pause: &str) -> PathBuf {
+    let mut body = String::from("#!/bin/sh\n");
+    for (i, part) in parts.iter().enumerate() {
+        let file = dir.join(format!("part{i}.bin"));
+        std::fs::write(&file, part).expect("part");
+        body.push_str(&format!("cat '{}'\nsleep {pause}\n", file.display()));
+    }
+    let path = dir.join("worker.sh");
+    std::fs::write(&path, body).expect("script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
 /// A real file for the host to fingerprint when the fake worker never says `Started`.
 fn input(dir: &Path) -> PathBuf {
     let path = dir.join("input.evtx");
@@ -96,7 +110,7 @@ fn a_worker_that_breaks_protocol_and_then_floods_cannot_wedge_the_host() {
     // host's channel holds (64 slots), so its reader thread blocks on a full channel.
     let mut frames = vec![hello(PARSER_VERSION), Response::RawXmlOk(String::new())];
     frames.extend((0..400).map(|_| progress()));
-    let worker = script(&dir, &stream(&frames), "sleep 60");
+    let worker = script(&dir, &stream(&frames), "exec sleep 60");
     let report = parse_within(config(worker), input(&dir), Duration::from_secs(10));
     assert_eq!(report.status, SourceStatus::Partial);
     assert_eq!(
@@ -108,7 +122,7 @@ fn a_worker_that_breaks_protocol_and_then_floods_cannot_wedge_the_host() {
 #[test]
 fn a_hello_with_another_parser_version_is_a_protocol_error() {
     let dir = scratch("version");
-    let worker = script(&dir, &stream(&[hello(PARSER_VERSION + 1)]), "sleep 60");
+    let worker = script(&dir, &stream(&[hello(PARSER_VERSION + 1)]), "exec sleep 60");
     let report = parse_within(config(worker), input(&dir), Duration::from_secs(10));
     assert_eq!(report.status, SourceStatus::Partial);
     assert_eq!(
@@ -116,4 +130,80 @@ fn a_hello_with_another_parser_version_is_a_protocol_error() {
         Some(&1)
     );
     assert!(report.issues[0].message.contains("another parser version"));
+}
+
+const SHORT: Duration = Duration::from_millis(400);
+
+#[test]
+fn a_worker_that_never_says_hello_is_timed_out() {
+    let dir = scratch("no-hello");
+    let worker = script(&dir, &[], "exec sleep 60");
+    let cfg = HostConfig {
+        hello_timeout: SHORT,
+        ..config(worker)
+    };
+    let report = parse_within(cfg, input(&dir), Duration::from_secs(10));
+    assert_eq!(report.status, SourceStatus::Partial);
+    assert_eq!(
+        report.issue_counts.get(&IssueCode::WorkerTimedOut),
+        Some(&1)
+    );
+}
+
+#[test]
+fn a_worker_that_goes_silent_after_hello_is_timed_out() {
+    let dir = scratch("silent");
+    let worker = script(&dir, &stream(&[hello(PARSER_VERSION)]), "exec sleep 60");
+    let cfg = HostConfig {
+        silence_timeout: SHORT,
+        ..config(worker)
+    };
+    let report = parse_within(cfg, input(&dir), Duration::from_secs(10));
+    assert_eq!(
+        report.issue_counts.get(&IssueCode::WorkerTimedOut),
+        Some(&1)
+    );
+}
+
+#[test]
+fn the_silence_limit_counts_from_the_last_message_not_from_the_start() {
+    let dir = scratch("slow-but-alive");
+    // Hello, then a progress frame every 0.25 s for 1 s (longer than the 0.4 s limit in
+    // total), then a protocol violation that ends the run at once.
+    let mut parts = vec![stream(&[hello(PARSER_VERSION)])];
+    parts.extend((0..4).map(|_| {
+        let mut b = Vec::new();
+        write_response(&mut b, &progress()).expect("frame");
+        b
+    }));
+    let mut bad = Vec::new();
+    write_response(&mut bad, &Response::RawXmlOk(String::new())).expect("frame");
+    parts.push(bad);
+    let worker = script_parts(&dir, &parts, "0.25");
+    let cfg = HostConfig {
+        silence_timeout: SHORT,
+        ..config(worker)
+    };
+    let report = parse_within(cfg, input(&dir), Duration::from_secs(10));
+    assert_eq!(
+        report.issue_counts.get(&IssueCode::WorkerProtocol),
+        Some(&1)
+    );
+}
+
+#[test]
+fn a_descendant_that_holds_the_pipe_open_cannot_keep_the_host_waiting() {
+    let dir = scratch("grandchild");
+    // `sleep` is a child of the script, not the script itself: killing the worker leaves it
+    // holding the worker's stdout for 20 s.
+    let worker = script(&dir, &stream(&[hello(PARSER_VERSION)]), "sleep 20");
+    let cfg = HostConfig {
+        silence_timeout: SHORT,
+        ..config(worker)
+    };
+    let report = parse_within(cfg, input(&dir), Duration::from_secs(10));
+    assert_eq!(
+        report.issue_counts.get(&IssueCode::WorkerTimedOut),
+        Some(&1)
+    );
 }

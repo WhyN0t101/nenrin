@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::evtx_source::{IngestParams, IngestTick, SourceError};
@@ -44,6 +43,11 @@ pub struct HostConfig {
     /// The worker program; `None` means next to the running executable.
     pub worker_path: Option<PathBuf>,
     pub memory_limit: u64,
+    /// How long a started worker may take to say `Hello`.
+    pub hello_timeout: Duration,
+    /// How long a worker may say nothing during a request before it is killed. It covers the
+    /// worker's hashing of the whole input, which sends nothing until it is done.
+    pub silence_timeout: Duration,
     /// Receives the process id of each worker started; for tests that kill or watch it.
     pub pid_sink: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
 }
@@ -53,6 +57,8 @@ impl Default for HostConfig {
         Self {
             worker_path: None,
             memory_limit: DEFAULT_MEMORY_LIMIT,
+            hello_timeout: HELLO_TIMEOUT,
+            silence_timeout: SILENCE_TIMEOUT,
             pid_sink: None,
         }
     }
@@ -94,6 +100,12 @@ enum Msg {
 /// Events per hand-over; any other message ends the batch at once.
 const BATCH: usize = 256;
 const POLL: Duration = Duration::from_millis(50);
+/// A worker starts and says `Hello` in milliseconds; 10 s leaves room for a loaded machine.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest legitimate silence: hashing the input before `Started` (about 0.1 s per 30 MB
+/// measured), then one chunk of 64 KiB between two messages (milliseconds). 60 s covers
+/// hashing 15 GB at the measured rate and a machine many times slower than the test one.
+pub const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a worker may take to stop after `Cancel` before it is killed.
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
@@ -102,7 +114,6 @@ struct Worker {
     child: Child,
     stdin: Option<ChildStdin>,
     rx: Receiver<Msg>,
-    reader: Option<JoinHandle<()>>,
     #[cfg(windows)]
     _job: limits::Job,
 }
@@ -148,13 +159,12 @@ impl Worker {
             return Err(not_found("the parser pipes could not be opened".into()));
         };
         let (tx, rx) = sync_channel(64);
-        let reader =
-            std::thread::spawn(move || read_loop(BufReader::with_capacity(1 << 18, stdout), &tx));
+        // Never joined, see `Drop`.
+        std::thread::spawn(move || read_loop(BufReader::with_capacity(1 << 18, stdout), &tx));
         Ok(Self {
             child,
             stdin: Some(stdin),
             rx,
-            reader: Some(reader),
             #[cfg(windows)]
             _job: job,
         })
@@ -213,11 +223,11 @@ impl Drop for Worker {
         let _ = self.child.kill();
         let _ = self.child.wait();
         // The reader may be blocked sending into a full channel; with the receiver gone its
-        // send fails and it returns, so the join below cannot hang.
+        // send fails and it returns.
         drop(std::mem::replace(&mut self.rx, sync_channel(0).1));
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        // The reader is not joined: a descendant of a hostile worker may hold the pipe open,
+        // and the reader would then block in `read` for as long as it likes. With the
+        // receiver gone it ends at its next `send` or at end of file.
     }
 }
 
@@ -312,6 +322,7 @@ fn run(
     }
     let mut said_hello = false;
     let mut cancel_sent: Option<Instant> = None;
+    let mut last_heard = Instant::now();
     loop {
         let msg = worker.rx.recv_timeout(POLL);
         match msg {
@@ -341,6 +352,8 @@ fn run(
                         }
                     }
                 }
+                // A slow handler is not the worker's silence.
+                last_heard = Instant::now();
             }
             Ok(Msg::End(err)) => {
                 return if cancel_sent.is_some() {
@@ -349,7 +362,20 @@ fn run(
                     RunEnd::Failed(worker.diagnose(err))
                 };
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                let (limit, what) = if said_hello {
+                    (cfg.silence_timeout, "no message")
+                } else {
+                    (cfg.hello_timeout, "no hello")
+                };
+                if cancel_sent.is_none() && last_heard.elapsed() > limit {
+                    let _ = worker.child.kill();
+                    return RunEnd::Failed(WorkerFailure::new(
+                        IssueCode::WorkerTimedOut,
+                        format!("{what} for {} s", limit.as_secs_f32()),
+                    ));
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => {
                 return RunEnd::Failed(worker.diagnose(None));
             }
