@@ -56,23 +56,25 @@ virtualised timeline, and let the analyst filter. Nothing else.
 | Area | v0.1 behaviour |
 |------|----------------|
 | Source | EVTX only (`evtx` crate, in a separate `nenrin-parser` worker process, ADR-009). |
-| Evidence handling | Opened read-only; SHA-256 computed streaming before parse and re-checked after; size and mtime recorded and compared. Hash, path, size shown in the UI. |
+| Evidence handling | Opened read-only; SHA-256 computed streaming before parse and re-checked after; size and mtime recorded and compared. Path, size, modified time and hash shown in the inspector's Provenance tab. |
 | Model | One normalised event type with provenance (`source_id`, `chunk_index`, `event_record_id`, parser version, flags incl. `recovered`). |
 | Time | `i64` ns UTC; raw FILETIME retained; EVTX source offset `0` recorded as stated by format; display UTC by default, Local as explicit toggle (ADR-023 otherwise unchanged). |
 | Store | In-memory struct-of-arrays, interned categoricals, text arena, time-sort permutation. No on-disk case file. Re-ingest on open. |
 | Timeline | `DataTable` virtualised, fixed row height, frozen time column, sort by time (asc/desc), selection, copy row. |
-| Filtering | Time range; event ID; channel; provider; computer; level; free-text substring over message. AND across fields, OR within a field. Result count and filter latency in the status bar. |
-| Inspector | Fields and Provenance tabs; Raw XML on demand from the source chunk. |
+| Filtering | Time range; event ID; channel; provider; computer; user; level; free-text substring over message. AND across fields, OR within a field. Result count and filter latency in the status bar. |
+| Histogram | Density strip over the rows the filter matches without its time range; brush sets the From and To fields; `Clear range` and Escape clear them. |
+| Inspector | Fields, Provenance and Raw XML tabs (Raw XML on demand from the source chunk), four pivots, and a Groups tab with counts and click-to-filter. |
+| Export | The rows shown, in the order shown, as CSV or JSONL, with a manifest beside the file (ADR-018, NEN-027 C1 and C2). |
 | Partial success | Corrupt chunk or record becomes a counted issue, never a panic and never a dropped file. |
 | Platforms | Omarchy (native Wayland, Hyprland) and Windows 10/11 x64. |
-| CI | `ubuntu-latest` and `windows-latest`: fmt, clippy, `cargo-deny`, tests; Windows builds the real app. |
+| CI | `ubuntu-latest` and `windows-latest`: fmt, clippy, `cargo-deny`, tests; the Windows test job builds and tests the whole workspace, app and worker included. |
 | Tests | Unit and property tests for time conversion; golden NDJSON for EVTX fixtures; malformed-file tests; hash/read-only test; filter oracle test against a naive scan. |
 
 ### 3.2 Out of scope for v0.1 (not designed away, only deferred)
 
 See §4. v0.1 is a **development build**, labelled "not for casework". It must
-not be used on live evidence until the parser isolation of ADR-009 and the
-fuzz gates exist.
+not be used on live evidence: the parser isolation of ADR-009 exists, the fuzz
+gates of `04-testing.md` §7 do not.
 
 ### 3.3 Workspace
 
@@ -82,25 +84,27 @@ nenrin/
 ├── rust-toolchain.toml        # 1.100.1
 ├── crates/
 │   ├── core/                  # nenrin-core: model, time, hash, evtx, store, filter  (no GPUI)
+│   ├── parser/                # nenrin-parser: the worker process (no GPUI)
 │   └── app/                   # nenrin-app: GPUI front end
 ├── tests/fixtures/            # small EVTX files + MANIFEST.toml (SHA-256, origin, licence)
-└── .github/workflows/ci.yml
+└── .github/workflows/         # ci.yml, perf.yml, release.yml
 ```
 
 Core module layout (each is a future crate boundary):
-`model`, `time`, `hash`, `evtx_source`, `store`, `filter`, `issue`.
+`model`, `time`, `hash`, `evtx_source`, `store`, `filter`, `histogram`, `group`,
+`pivot`, `ipc`, `host`, `export`, `raw_xml`, `load`. Issues live in `model`.
 
 ### 3.4 Dependencies for v0.1
 
-`gpui-kit` (pinned, §ADR-001), `evtx`, `jiff`, `sha2`, `serde`, `serde_json`,
-`thiserror`, `anyhow` (app only), `rustc-hash`, `rayon`, `memchr`,
-`tracing`, `rfd`. Dev: `proptest`, `insta`, `tempfile`, `criterion`.
-Dropped for now: `blake3`, `xxhash-rust`, `roaring`, `memmap2`, `bytemuck`,
-`crc32c`, `rusqlite`, `csv`, `encoding_rs`, `crossbeam-channel`, `postcard`,
-`clap`, `walkdir`, `zip`, `windows`, `libc`, `parking_lot`, `regex`,
-`unicode-segmentation`, `smallvec`, `bitflags` (re-add on first real need).
-`rayon` parses chunks in parallel but is optional until the M1 baseline shows
-a need.
+`gpui-kit` (pinned, §ADR-001), `evtx`, `sha2`, `serde`, `serde_json`,
+`thiserror`, `rustc-hash`, `rayon`, `memchr`; `jiff` in the app only (display
+zone); `rustix` on Linux and `windows-sys` on Windows for the worker's limits.
+Dev: `proptest`, `insta`, `tempfile`.
+Not used in v0.1, re-add on first real need: `blake3`, `xxhash-rust`, `roaring`,
+`memmap2`, `bytemuck`, `crc32c`, `rusqlite`, `csv`, `encoding_rs`,
+`crossbeam-channel`, `postcard`, `clap`, `walkdir`, `zip`, `libc`,
+`parking_lot`, `regex`, `unicode-segmentation`, `smallvec`, `bitflags`,
+`anyhow`, `tracing`, `rfd`, `criterion`.
 
 ---
 
@@ -110,10 +114,10 @@ a need.
 |-------|------|------------------------------|
 | 1 | Query bar with the DSL; chips as views of the AST | 02 §5, ADR-010 |
 | 2 | Roaring indexes and token index (only if scan filtering misses the budget at 5M) | 02 §4.4, ADR-006 |
-| 3 | Density histogram and brush (promoted into the release round, 2026-12-05: histogram, brush, inspector pivots, one-column grouping) | 02 §7.6 |
+| 3 | Density histogram and brush — **shipped in R1b** (histogram, brush, inspector pivots, one-column grouping) | 02 §7.6 |
 | 4 | `.nrn` memory-mapped case file | 02 §4.5, ADR-007 |
-| 5 | CLI (`ingest`, `query`, `export`) and export with manifest | 08 NEN-016, NEN-027 |
-| 6 | Parser worker process (**release blocker** for any build used on real evidence) | 02 §6.6, ADR-009 |
+| 5 | CLI (`ingest`, `query`, `export`) — **export with manifest shipped in R1**; the CLI stays deferred | 08 NEN-016, NEN-027 |
+| 6 | Parser worker process — **shipped in R1** (`nenrin-parser`, ADR-009) | 02 §6.6, ADR-009 |
 | 7 | Chromium history, then Plaso CSV, then Firefox | 02 §6.4–6.5, ADR-015 |
 | 8 | Packaging: portable zip, installer, signing, SBOM, attestation | 05 §5, ADR-022 |
 | 9 | Fuzzing at scale, beta programme, annotations, encrypted case files | 04 §7, 01 §2.2 |
@@ -123,9 +127,11 @@ requirement, recorded as an ADR amendment. Not because it is already designed.
 
 **Amendment (owner, 2026-12-05).** Item 5 is promoted in part: export of the current filtered set to CSV and JSONL with a manifest (NEN-027, first two stages) ships in the release round, after audit 7 F6 and before the light theme. The CLI and deep XML search stay deferred. The density histogram with brush, inspector pivots and one-column grouping (counts and click-to-filter) were promoted into the same round by the owner on 2026-12-05 (ADR-025 amendment); session and process keys and multi-row selection stay deferred.
 
+**Status note (2026-12-06).** Item 6 shipped with the release round: the app loads and re-reads Raw XML through `nenrin-parser` and never parses in-process (ADR-025 amendment). The light theme shipped in the same round.
+
 ---
 
-## 5. Status and milestones (updated 2026-12-03)
+## 5. Status and milestones (updated 2026-12-06)
 
 This table is the single place for the project's state. Each round has a brief in `docs/briefs/`, agent reports in `docs/reports/`, an audit in `docs/audits/` and its findings in `docs/findings.md`.
 
@@ -137,8 +143,9 @@ This table is the single place for the project's state. Each round has a brief i
 | M2b | Real `.evtx` files in the window (slice U2), Message header fix, test conformance | done (`e12de1c`); measured on the owner's screen: 60 Hz with no dropped frames, first paint 0.35 s, 101 MiB for `security.evtx` |
 | Lean pass and test audit | Dead code and duplication cut; 10 weak or trivial tests removed, 13 rewritten to spec values; release binary 238 MB to 45 MB (ADR-033) | done (`0d0cd73`) |
 | P1 performance | Text search, EVTX parse speed, sort-flip selection, 5M memory, startup; measured before and after | done (audit 6, no blocker; text search 5M 1.1 s to 37 ms, flip in µs, 60 Hz at 1M (5M load-to-table unmeasured, P1-W1); `benchmarks/p1-*.md`) |
-| **M2c** | Filter bar (U3), user attribution (ADR-032), inspector with Raw XML (U4, U5), non-EVTX file keeps the previous state, Local time zone | done (audit 7 no blocker; window runs pending on workspace 3) |
-| **R1 (release)** | Parser worker (`nenrin-parser`, ADR-009), export C1+C2, audit 7 carry-over, light theme (U6), Windows run (U7), release workflow, tag. Brief `docs/briefs/r1-release-brief.md` | in progress |
+| **M2c** | Filter bar (U3), user attribution (ADR-032), inspector with Raw XML (U4, U5), non-EVTX file keeps the previous state, Local time zone | done (audit 7 no blocker; window runs in `benchmarks/m2c-window.md`) |
+| **R1 (release)** | Parser worker (`nenrin-parser`, ADR-009), export C1+C2, audit 7 carry-over, light theme (U6), release workflow, tag. Brief `docs/briefs/r1-release-brief.md` | done except the owner's Windows run (U7): audits 8a and 8b found no blocker, the fix round is merged, tag `v0.1.0` is on `c500ef3`; `docs/windows-run-checklist.md` has not been run |
+| **R1b** | Time histogram with brush, inspector pivots, Groups tab | done (audit 8a; merged into R1) |
 
 Gates that stay in force: filter p50 under 50 ms at 5M; frame interval within 1.5x the refresh interval with no dropped frames; peak RSS under 1.5 GiB at 5M; no panic on hostile input; evidence unchanged after every load.
 
@@ -236,7 +243,7 @@ failed gate changes the framework, not the core.
 | S6 | Wire core into the table: open-file dialog, background ingest with progress, status bar | Open `security.evtx` and scroll |
 | S7 | Filter UI: time range, event ID, channel, provider, computer, level, text; latency in status bar | 5M filter p50 < 50 ms |
 | S8 | Inspector: Fields, Provenance, Raw XML; UTC/Local toggle | Raw XML matches `evtx` output for the same record |
-| S9 | Wayland and Windows smoke checklists; README for setup, run, test; tag v0.1 | Both checklists pass |
+| S9 | Wayland and Windows smoke checklists; README for setup, run, test; tag v0.1 | Both checklists pass (the Windows checklist is `docs/windows-run-checklist.md`; it has not been run yet) |
 
 Rules while building: tests precede the code they cover; one slice per branch
 (`type/short-description`); a slice does not start until the previous gate it

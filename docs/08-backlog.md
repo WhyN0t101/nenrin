@@ -2,11 +2,19 @@
 
 > **v0.1 filter.** Only tickets that serve the EVTX-only contract in
 > `09-review-and-v0.1-scope.md` §3 are in the first build: NEN-001 to NEN-006 (with
-> two crates, not eight), NEN-010, NEN-011 (in-memory only), NEN-012 (time order,
-> no roaring), NEN-015, and a reduced NEN-020 to NEN-024 (basic filters, no DSL,
-> no histogram). NEN-013, NEN-014, NEN-016, NEN-025 to NEN-027 and everything in
-> M3/M4 are deferred. NEN-001 says "nine-crate"; the workspace has eight members
-> at target and two in v0.1.
+> three crates, not eight), NEN-010, NEN-011 (in-memory only), NEN-012 (time order,
+> no roaring), NEN-015, and a reduced NEN-020 to NEN-024 (basic filters, no DSL).
+> NEN-013, NEN-014, NEN-016, NEN-025, NEN-026 and everything in M3/M4 are deferred.
+> NEN-001 says "nine-crate"; the workspace has eight members at target and three
+> in v0.1.
+>
+> Promoted into v0.1 by the owner on 2026-12-05 (ADR-025 amendment): the histogram
+> with brush and the Groups tab (NEN-023, one column, no severity stacking),
+> inspector pivots (part of NEN-024) and export with manifest (NEN-027, stages C1
+> and C2). Shipped with the release round: the parser worker (NEN-031) and the
+> light theme. Still deferred from NEN-031: crash quarantine and diagnostics
+> (NEN-032); from NEN-033: icon, installer, signing; from NEN-043: version check,
+> signing, SBOM, attestation, publishing.
 
 The backlog is ordered by dependency, not by wishlist. Each epic has a milestone,
 a demo, and acceptance criteria. Estimates are engineer-days for one experienced

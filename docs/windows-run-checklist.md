@@ -1,24 +1,24 @@
 # Windows run checklist (R1, U7)
 
-Run on a Windows 10/11 x86_64 machine before the `v0.1.0` tag. The build is unsigned: SmartScreen may warn; choose "More info", then "Run anyway". Do not run it on evidence you cannot lose; Nenrin opens files read-only, but keep the original anyway.
+Run on a Windows 10/11 x86_64 machine. The `v0.1.0` tag and its GitHub release already exist (2026-12-06), so this run is a check of the shipped build, not a gate before the tag. The build is unsigned: SmartScreen may warn; choose "More info", then "Run anyway". Do not run it on evidence you cannot lose; Nenrin opens files read-only, but keep the original anyway.
 
 Each step has one expected result. If a step fails, stop, note the step number, and continue only with steps that do not depend on it.
 
 ## Setup
 
-1. Get the dry-run artifact. In GitHub: Actions, workflow `release`, the latest run started with "Run workflow" on `integrate/r1`; download artifacts `nenrin-x86_64-windows` and `nenrin-SHA256SUMS`. **Expect:** two zip files (`nenrin-dry-<sha>-x86_64-windows.zip`, `...-debug.zip`) and `SHA256SUMS`.
-2. Verify the hash. In PowerShell: `Get-FileHash .\nenrin-dry-*-x86_64-windows.zip -Algorithm SHA256`. **Expect:** the value equals the line for that zip in `SHA256SUMS`.
+1. Get the build. Either download `nenrin-v0.1.0-x86_64-windows.zip`, `nenrin-v0.1.0-x86_64-windows-debug.zip` and `SHA256SUMS` from the GitHub release `v0.1.0`, or, for another commit, run the `release` workflow with "Run workflow" and download artifacts `nenrin-x86_64-windows` and `nenrin-SHA256SUMS`. **Expect:** two zip files and `SHA256SUMS`.
+2. Verify the hash. In PowerShell: `Get-FileHash .\nenrin-v0.1.0-x86_64-windows.zip -Algorithm SHA256`. **Expect:** the value equals the line for that zip in `SHA256SUMS`.
 3. Unzip the non-debug zip into a folder with no spaces, e.g. `C:\nenrin-run`. **Expect:** `nenrin.exe`, `nenrin-parser.exe`, `README.md`, `LICENSE`, `NOTICE` side by side.
 4. Get `security_big_sample.evtx` (`scripts/fetch-samples.sh` on any machine, or the raw GitHub URL in `tests/samples.lock`); check SHA-256 is `b3f8498d8a99740f7381518fd332cbb67c0bfed0a5b4320d407e485b3ee682fb`. **Expect:** hash matches.
 
 ## Run
 
 5. Double-click `nenrin.exe`. **Expect:** the window opens in the dark theme within 2 s with the empty state; no console window; Task Manager lists `nenrin.exe`.
-6. Open `security_big_sample.evtx` (file picker or drag and drop). **Expect:** status bar reaches 62,031 events; the table scrolls without visible stutter; `nenrin-parser.exe` appears in Task Manager during the load.
+6. Open `security_big_sample.evtx` with the file picker (`Ctrl+O` or the `Open file…` button; the app has no drag-and-drop). **Expect:** status bar reaches 62,031 events; the table scrolls without visible stutter; `nenrin-parser.exe` appears in Task Manager during the load.
 7. Filter: Event ID `4624`, then add text `administrator`. **Expect:** the row count drops each time and the table updates in under half a second; clearing the filters restores 62,031.
 8. Select a row, open the inspector. **Expect:** Fields shows the row's values; Provenance names the file, chunk and record id.
 9. Open the Raw XML tab for that row. **Expect:** the record's XML text appears; for a file you did not change it shows no mismatch warning.
-10. Export the filtered view (use the export action in the app). **Expect:** a file is written to the chosen folder; its row count equals the filtered count; `Get-FileHash` of the original `.evtx` is unchanged from step 4.
+10. Export the filtered view: `Ctrl+E`, then `Export CSV…`, and pick a new file name. **Expect:** a file is written to the chosen folder with a `.manifest.json` beside it; its row count equals the filtered count; `Get-FileHash` of the original `.evtx` is unchanged from step 4.
 11. Switch to the light theme (Ctrl+Shift+L). **Expect:** all panes switch to light; text stays readable in table, filter bar and inspector; Ctrl+Shift+L again returns to dark.
 
 ## Failure paths and Job Object

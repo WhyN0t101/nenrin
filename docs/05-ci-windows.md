@@ -8,11 +8,28 @@ GPU-less runner; compile, parse, query, and headless UI behaviour are.
 **Budgets:** warm PR ≤ 15 min, hard fail 25 min; nightly 30–45 min; release
 25–35 min.
 
+> **v0.1 as built (2026-12-06, read from `.github/workflows/`).** Three workflows
+> exist, all with actions pinned by SHA and the tag in a comment, all with
+> `permissions: contents: read` at workflow level:
+>
+> | Workflow | Trigger | Jobs |
+> |---|---|---|
+> | `ci.yml` | `push` on `main` and `integrate/**`, `pull_request`, `workflow_dispatch` | `lint` (Ubuntu: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`), `test` (Ubuntu and Windows: fetch samples with `--strict`, `cargo test --workspace --locked`), `deny` (Ubuntu, `cargo-deny`) |
+> | `perf.yml` | `workflow_dispatch` only | `store-scale` on Ubuntu and Windows: the 5M `store_scale` test with the peak RSS printed |
+> | `release.yml` | `push` on tags `v*`, `workflow_dispatch` (dry run) | `build` (Ubuntu and Windows release builds of `nenrin-app` and `nenrin-parser`, packaged by `scripts/release-package.sh`), `sums` (`scripts/release-sums.sh`), `draft` (tags only: creates a **draft** GitHub release) |
+>
+> Not built: `nightly.yml`, an `msrv` job, a `package` job on `main`, `merge_group`,
+> `cargo nextest`, `--selftest`, `--smoke-window`, `--safe-mode`, `.cargo/config.toml`
+> with `+crt-static`, signing, an installer, an SBOM, attestation, `CODEOWNERS`,
+> Dependabot. The app's only flags are `--bench`, `--synthetic` and `--out`
+> (`crates/app/src/main.rs`). The Windows runner details in §3.1 are unverified.
+
 ---
 
 ## 1. Workflow topology
 
-Three workflows, separate permissions and concurrency:
+Three workflows, separate permissions and concurrency. **This is the target
+topology; what exists in v0.1 is the table in the note at the top.**
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
@@ -185,12 +202,14 @@ Notes:
 
 - Clippy is Linux-only on PRs; the Windows **test** job compiles every crate, so
   `#[cfg(windows)]` type errors still fail the PR. Windows-only clippy lints run
-  nightly.
+  nightly. **v0.1 as built:** the Windows job runs `cargo test`, which compiles
+  and links the app and the worker, but no clippy runs on Windows at all.
 - `--all-targets` catches benches/examples rot.
 - `RUSTFLAGS` is not set in CI: `.cargo/config.toml` owns `+crt-static` for the
-  Windows target. Setting `RUSTFLAGS` would override it.
+  Windows target. Setting `RUSTFLAGS` would override it. **v0.1 as built:** there
+  is no `.cargo/config.toml`, so the static CRT is not set anywhere.
 - `cargo nextest` gives JUnit output, per-test timeouts, and no test-order
-  surprises.
+  surprises. **v0.1 as built:** CI uses `cargo test`.
 
 ---
 
@@ -432,6 +451,16 @@ $200–600/year and require an HSM/cloud signing. Start the paperwork in M2; if 
 is not ready, ship unsigned with a documented SmartScreen warning rather than
 delaying the release indefinitely.
 
+**v0.1 as built (`.github/workflows/release.yml`, `scripts/release-package.sh`,
+`scripts/release-sums.sh`).** A tag `v*` builds `nenrin-app` and `nenrin-parser`
+in release mode on Ubuntu and Windows with `--locked`, packages each platform
+into a zip or tar.gz with README, LICENSE and NOTICE, puts the debug files
+(`.dwp`, `.pdb`) into a separate `-debug` archive, writes `SHA256SUMS` over all
+archives, re-checks it, and creates a **draft** GitHub release. A
+`workflow_dispatch` run stops after the checksums. Nothing signs, installs,
+attests or publishes; the tag is not compared with the `Cargo.toml` version.
+The artifacts of `v0.1.0` are listed in `docs/release-notes-draft.md`.
+
 ---
 
 ## 6. Caching
@@ -485,14 +514,17 @@ delaying the release indefinitely.
 
 ## 9. Branch protection and merge queue
 
-Required checks on `main`:
+Required checks on `main` (target). **v0.1 as built:** `main` has no branch
+protection rule (checked with the GitHub API on 2026-12-06), so nothing is
+enforced by the host; the jobs that exist and that the merge rule in `AGENTS.md`
+refers to are:
 
-- `fmt`
-- `clippy`
+- `lint` (format and clippy on Ubuntu)
 - `deny`
 - `test (ubuntu-latest)`
 - `test (windows-latest)`
-- `msrv`
+
+The target list also had separate `fmt`, `clippy` and `msrv` jobs.
 
 Also:
 
@@ -554,6 +586,12 @@ dist:       cargo xtask dist
 ---
 
 ## 12. First-commit checklist
+
+**v0.1 as built:** done are the toolchain pin, `.gitattributes`, `ci.yml`,
+`release.yml`, `perf.yml`, `deny.toml` and the Windows checklist
+(`docs/windows-run-checklist.md`, not yet run). Not done: `.cargo/config.toml`,
+`nightly.yml`, `rustfmt.toml`, `clippy.toml`, `CODEOWNERS`, Dependabot, the
+installer, the icon and version resource, `--selftest`, branch protection.
 
 - [ ] `.gitattributes` with `* text=auto eol=lf`, `*.evtx binary`, `*.nrn binary`
 - [ ] `rust-toolchain.toml` pinned to 1.100.1

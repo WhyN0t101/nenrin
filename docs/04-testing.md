@@ -9,6 +9,19 @@ Target shape: ~600 unit tests, ~40 property tests, ~100 snapshots, ~60
 integration tests, ~20 headless UI tests, ~25 benchmarks, 6 fuzz targets. PR
 suite under 20 minutes on a warm cache.
 
+> **v0.1 as built (2026-12-06).** This document is the target test strategy.
+> What exists: unit tests beside the code in `nenrin-core`, `nenrin-parser` and
+> `nenrin-app`; integration tests in `crates/core/tests/` (`evtx_golden`,
+> `evtx_hostile`, `evtx_out_of_range`, `evtx_throughput`, `store_filter`,
+> `store_scale`, `load`, `raw_xml`, `export`, `histogram_group_pivot`) and
+> `crates/parser/tests/`; `insta` snapshots for the golden EVTX output;
+> `proptest` for the time conversion; `#[ignore]`d measurement tests instead of
+> `criterion`. Not built: headless UI tests (the app has no `test-support`
+> feature and no draw tests), fuzz targets, `iai-callgrind`, `dhat`, coverage
+> gates, `cargo-nextest`, `docs/flaky.md`. CI runs `cargo test --workspace
+> --locked` on Ubuntu and Windows and `cargo fmt` and `cargo clippy` on Ubuntu.
+> The manual Windows checklist is `docs/windows-run-checklist.md`.
+
 ---
 
 ## 1. Principles
@@ -35,7 +48,7 @@ Live beside the code (`#[cfg(test)] mod tests`) in `core`, `store`, `query`,
 | Area | Examples |
 |------|----------|
 | Time | FILETIME/WebKit/Unix conversions, 100 ns preservation, 1601 sentinel → unknown, out-of-range → flagged, DST ambiguity represented |
-| IDs | BLAKE3 source ID stable across rename; event UID deterministic across re-ingest |
+| IDs | SHA-256 source ID stable across rename (ADR-028); event UID deterministic across re-ingest |
 | Interning | dedup, unknown sentinel, serialization round-trip |
 | Store | column append, sort permutation stability, index build, section CRC validation |
 | Query lexer/parser | precedence, quoting, escapes, aliases, CIDR, bad input errors with spans |
@@ -140,6 +153,12 @@ Linux). Windows CI has no GPU; **do not gate PRs on it**. Options:
 
 ### 2.7 Manual Windows smoke checklist
 
+**v0.1 as built:** the checklist that exists is `docs/windows-run-checklist.md`
+(18 steps: download, hash check, launch, load, filter, inspector, Raw XML,
+export, light theme, kill the worker mid-load, reload, close during load, Job
+Object checks, and what to record). It has not been run. The list below is the
+target checklist for a v1 with an installer.
+
 Run before every release on a clean Windows 11 VM (no Rust, no VC redist):
 
 1. Installer installs per-user, launches, uninstalls cleanly.
@@ -160,7 +179,7 @@ Run before every release on a clean Windows 11 VM (no Rust, no VC redist):
 | Hazard | Rule |
 |--------|------|
 | Line endings | `.gitattributes`: `* text=auto eol=lf`; `*.evtx binary`, `*.nrn binary`; snapshots normalize CRLF |
-| Paths | Normalize separators at boundaries; use `dunce::canonicalize`; never snapshot `\\?\`; test spaces/non-ASCII |
+| Paths | Normalize separators at boundaries; canonicalise without `\\?\` prefixes on Windows; never snapshot `\\?\`; test spaces/non-ASCII |
 | Case sensitivity | Treat Windows paths case-insensitively for identity; test `Report.csv` vs `report.csv` |
 | Locale | CI sets `TZ=UTC`, `LC_ALL=C.UTF-8`; no locale-dependent formatting in core |
 | Time | UTC only in tests; ban `Local::now()` in non-UI code via clippy `disallowed-methods` |
@@ -300,10 +319,16 @@ before release; watch for paging, not just allocation success.
 
 ### 6.5 Frame timing
 
-GPUI's `profiler` feature records frame histograms. A `--bench-frames` mode
+GPUI's `profiler` feature records frame histograms. A `--bench` mode
 scrolls a 5M-row case for 10 seconds and reports p50/p95/p99. Run on a real
 Windows machine (or VM with WARP) at 1080p and 150% DPI; the gate is p95 < 16 ms,
 with a hard fail at 33 ms. This is a release check, not a CI gate.
+
+**v0.1 as built:** the flag is `--bench` (`crates/app/src/bench.rs`): it waits
+for the loaded table, scrolls 1,200 frames after 60 warm-up frames, prints
+nearest-rank frame percentiles and, on Linux, the current and peak RSS, and can
+write the report to a file with `--out`. With files it also prints the load time
+and the time from the finished load to the first table frame.
 
 ---
 

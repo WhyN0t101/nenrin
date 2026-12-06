@@ -1,7 +1,7 @@
 # 01 — Delivery Plan
 
 > **Superseded in part.** The v1.0 scope and the M0–M4 schedule below describe the
-> long-term plan. The first build is **v0.1 (EVTX only, two crates)** with milestones
+> long-term plan. The first build is **v0.1 (EVTX only, three crates)** with milestones
 > re-baselined in [`09-review-and-v0.1-scope.md`](09-review-and-v0.1-scope.md). Treat
 > §2.1 and §4 as the roadmap that v0.1 grows into, not as the next deliverable.
 
@@ -187,7 +187,8 @@ exports the filtered set with a manifest.
 - Query bar with autocomplete over field names and indexed values; chips render
   the same AST; histogram brush emits a time predicate.
 - Inspector: Fields / Raw / Provenance tabs; raw EVTX XML rendered on demand from
-  the source file + byte offset.
+  the source file and the record's `(chunk_index, event_record_id)` locator
+  (ADR-028: `evtx 0.15.1` exposes no per-record byte offset).
 - Chromium history source and Plaso CSV source.
 - Export from the UI (CSV/JSONL + manifest), copy-as-TSV.
 - Keyboard map, dark/light/high-contrast themes, 150% DPI pass, IME pass with a

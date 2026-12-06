@@ -6,9 +6,10 @@
 
 **Status:** historical vision document. The current state is in `09-review-and-v0.1-scope.md` section 5.
 **Scope:** read [`09-review-and-v0.1-scope.md`](09-review-and-v0.1-scope.md) first. It
-overrides documents 01–08 where they disagree (EVTX-only v0.1, two crates, SHA-256,
+overrides documents 01–08 where they disagree (EVTX-only v0.1, three crates, SHA-256,
 EVTX time semantics, platforms). Sections below describing Chromium, Plaso, `.nrn`,
-the query DSL, the parser worker, and packaging are the **long-term target**, not v0.1.
+the query DSL, roaring indexes and packaging are the **long-term target**, not v0.1.
+The parser worker is no longer a target: it ships in v0.1 (`nenrin-parser`).
 **Targets:** Omarchy (Arch, Hyprland, native Wayland) and Windows 10/11 x64, both first-class.
 Development happens on Omarchy.
 **CI:** GitHub Actions on `windows-latest` and `ubuntu-latest` from the first commit.
@@ -76,7 +77,7 @@ Read in this order:
 |------|----------|
 | UI framework | `gpui-kit = "=0.12.0"` (re-exports GPUI, `gpui-base`, `gpui-component`), pinned exactly; `DataTable` for the grid |
 | Language / edition | Rust stable, edition 2024, MSRV pinned in `rust-toolchain.toml` |
-| Workspace | **v0.1:** `nenrin-core`, `nenrin-app`. Target: `core`, `ingest`, `store`, `query`, `parser`, `app`, `cli`, `xtask` (ADR-025) |
+| Workspace | **v0.1:** `nenrin-core`, `nenrin-parser`, `nenrin-app`. Target: `core`, `ingest`, `store`, `query`, `parser`, `app`, `cli`, `xtask` (ADR-025) |
 | Canonical time | `i64` nanoseconds since Unix epoch, UTC; explicit precision, raw value, timezone status; range 1677–2262 with out-of-range flag |
 | Event storage | Struct-of-arrays columns, interned low-cardinality strings, message arena, `u32` row ids |
 | Indexes | Roaring bitmaps per categorical value + sorted time order + token inverted index |
@@ -84,7 +85,7 @@ Read in this order:
 | Persistence | Single memory-mapped `.nrn` case file (columns, arena, indexes, manifest), atomically published |
 | Sorting | Sort permutation over row ids; columns are never physically reordered |
 | Ingest | Streaming `Source` → normaliser → sink; bounded channels; rayon over EVTX chunks |
-| Parser isolation | Separate `nenrin-parser` worker process, memory-capped; release blocker |
+| Parser isolation | Separate `nenrin-parser` worker process, memory-capped; **ships in v0.1** (ADR-009) |
 | UI state | One query AST is the single source of truth; facets/chips are views of it |
 | Grid | Fixed row height, frozen time column, no inline expansion; detail in inspector |
 | Windows | MSVC toolchain, `lld-link`, embedded manifest/icon/version, portable zip + Inno Setup installer |
@@ -108,9 +109,9 @@ Read in this order:
 | PR CI wall clock (warm) | < 15 min | 25 min |
 | Binary size, release | < 60 MB | 100 MB |
 
-These are **targets**, not measurements: nothing has been built yet. Each gets a
-benchmark or test (see `04-testing.md`) and becomes a measured baseline at M0/M1;
-see `09-review-and-v0.1-scope.md` §5 for the re-baselined gates.
+These are **targets**, not all of them measurements. The measured baselines are in
+`benchmarks/` and in `09-review-and-v0.1-scope.md` §5; the budget rows that v0.1 does
+not exercise (cached case open, case file size) belong to the `.nrn` design.
 
 ---
 

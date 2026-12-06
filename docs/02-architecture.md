@@ -1,9 +1,13 @@
 # 02 — Architecture
 
 > **v0.1 note.** This is the long-term target design. v0.1 implements only the
-> EVTX path with an in-memory store in two crates (`09-review-and-v0.1-scope.md`,
-> ADR-025). Query DSL, roaring indexes, `.nrn`, parser worker, Chromium and Plaso
-> are deferred. Where this document says BLAKE3, read SHA-256 (ADR-028).
+> EVTX path with an in-memory store in three crates (`09-review-and-v0.1-scope.md`,
+> ADR-025): `nenrin-core`, the `nenrin-parser` worker and `nenrin-app`. Query DSL,
+> roaring indexes, `.nrn`, Chromium and Plaso are deferred; the parser worker
+> ships. Where this document says BLAKE3, read SHA-256 (ADR-028). Sections 4, 6.6,
+> 7.3 to 7.8 and 11 carry a short "v0.1 as built" note where the code differs
+> from the target; everything else here is target design only (no query engine,
+> no `.nrn`, no tracing, no Chromium or Plaso source, no CLI).
 
 This is the binding technical design. If code and this document disagree, either
 the code changes or an ADR in `06-decisions.md` changes this document — not both
@@ -202,10 +206,13 @@ Parsing never returns "all or nothing". `SourceReport` carries:
 pub struct SourceReport {
     pub source_id: [u8; 16],
     pub source_bytes: u64,        // size of the source file when it was opened
-    pub chunks_empty: u32,        // all-zero chunk slots (wiped or never used)
     pub records_ok: u64,
     pub records_skipped: u64,
+    pub chunks_ok: u64,
+    pub chunks_skipped: u64,
+    pub chunks_empty: u64,        // all-zero chunk slots (wiped or never used)
     pub issues: Vec<RecordIssue>,   // capped, with counts by code
+    pub issue_counts: BTreeMap<IssueCode, u64>,
     pub status: SourceStatus,       // Complete | Partial | Failed | Cancelled
 }
 ```
@@ -427,10 +434,11 @@ Planning rules:
 - Queries run on a dedicated background executor, never the UI thread.
 - Each query has a `generation: u64`. A newer keystroke increments it; the old
   query checks the flag and abandons. Results from a stale generation are dropped.
-- Debounce text input at 120 ms. Facet clicks and histogram brushes execute
-  immediately (they are discrete).
-- The last good `Arc<QueryResult>` stays visible at 40% opacity until the new one
-  lands. The table never blanks.
+- Debounce text input at 150 ms (as built in v0.1, `crates/app/src/shell.rs`).
+  Facet clicks and histogram brushes execute immediately (they are discrete).
+- The last good `Arc<QueryResult>` stays visible at 60 % opacity until the new one
+  lands (as built: `DIMMED_TABLE_OPACITY = 0.6`, `crates/app/src/theme.rs`). The
+  table never blanks.
 - `QueryResult` contains `Arc<RowSet>`, `Arc<Vec<u32>>` (active order), total
   count, per-facet counts, histogram buckets, and the plan for the "why is this
   slow" inspector.
@@ -440,10 +448,13 @@ Planning rules:
 - Facet counts: for each facet value, `filtered & value_bitmap` popcount. Only
   the top 200 values are counted; the rest are behind "show all". Cached per
   `(generation, facet)`.
-- Histogram: 1024 buckets over the filtered time range, computed by iterating the
-  filtered row ids and bucketing timestamps (~10–20 ms at 5M). Cached per
-  generation. Brushing emits a `time` predicate; the histogram is pixel-aligned
-  with the table's time axis.
+- Histogram: 1024 buckets over the filtered time range. **v0.1 as built:**
+  `Store::histogram` counts the buckets by binary search on the time-ordered
+  known prefix (under 1 ms at 5M), `MAX_BUCKETS` is 4096, and the app asks for
+  1024. `filter_with_histogram` builds the histogram of the filter *without* its
+  time range, then narrows the result, so the strip always shows the whole
+  distribution; the app caches that context scan, so a brush never rescans.
+  Brushing writes the From and To fields of the filter bar.
 - When the table is sorted by something other than time, the histogram shows a
   plain distribution with an explicit "density by time (unsorted)" label. It
   never lies about spatial correspondence.
@@ -557,6 +568,24 @@ A separate process, `nenrin-parser`, spawned per source:
   has an in-process implementation for early milestones; the UI process still
   uses `catch_unwind` + allocation caps until the worker lands.
 
+> **v0.1 as built (`crates/core/src/ipc.rs`, `host/mod.rs`, `host/limits.rs`,
+> `crates/parser/src/main.rs`).** The worker ships and the app never parses
+> in-process (`ParserMode::Worker` for loads and for Raw XML).
+> - Framing is hand-written, not `postcard`: magic `NENR`, version 1, a `u32`
+>   little-endian length, a kind byte and the payload; `MAX_FRAME` is 16 MiB.
+> - One worker serves one request (a source parse or one record's Raw XML) and
+>   watches stdin for a later `Cancel`; closing the pipe ends it at once.
+> - Linux: the worker lowers its own `RLIMIT_DATA` (not `RLIMIT_AS`, which would
+>   count reserved address space) to 2 GiB and sets `no_new_privs` before it
+>   reads input. Windows: the host puts the child in a Job Object with a
+>   per-process memory limit and kill-on-close.
+> - The host times out a worker that sends nothing for 60 s and one that sends
+>   no `Hello` within 10 s; a cancel kills it after a 2 s grace.
+> - A worker that dies leaves its source `Partial` with one counted issue; there
+>   is no `quarantined` state and no in-process `ParserHost` in the shipped app.
+> - Containment is crash and memory containment, not a sandbox: the worker keeps
+>   the user's file and network rights.
+
 ### 6.7 Progress and cancellation
 
 `IngestProgress { bytes_read, bytes_total, records, issues, rate, eta }` is
@@ -620,6 +649,15 @@ thin renderer plus action handlers.
 The status bar always shows the same four numbers in the same order: filtered /
 total, filter latency, memory, timezone mode. It is never hidden.
 
+> **v0.1 as built (`crates/app/src/shell.rs`, `filterbar.rs`, `stripview.rs`,
+> `pane.rs`).** There is no query bar and no facets rail: two filter rows sit
+> above the table (message search, From, To, `Clear all`; then Level, Event ID,
+> Channel, Provider, Computer, User). The histogram strip is 84 px high and
+> sits between the filter rows and the table. The inspector is 380 px wide. The
+> status bar adds the number of partial sources and an issues button when a
+> load counted issues; memory reads `/proc/self/status` on Linux and shows a
+> dash elsewhere.
+
 ### 7.4 TimelineDelegate
 
 ```rust
@@ -646,6 +684,11 @@ impl TableDelegate for TimelineDelegate {
 - Keyboard: `j/k`, `gg/G`, PgUp/PgDn, Home/End, `/` query, `Ctrl+F` find,
   `n/N` next/prev match, `t` scroll-to-time, `Esc` unwinds selection → query →
   pane, `F9` facets, `F10` inspector, `Ctrl+O` open, `Ctrl+E` export.
+  **v0.1 as built** (`crates/app/src/main.rs`, `table.rs`, `stripview.rs`):
+  `j`, `k`, `g g`, `shift-g` and `ctrl-c` in the table's key context; `ctrl-o`,
+  `ctrl-e`, `ctrl-shift-t` (UTC/Local), `ctrl-shift-l` (theme) and `f10` on the
+  window; `Escape` clears a brushed range while the strip has focus. There is
+  no `F9`, no find, no scroll-to-time key and no multi-row selection.
 - Hit-testing: one `on_mouse_down` per row; column is found by binary search over
   a precomputed `Vec<Pixels>` of column offsets. No per-cell handlers.
 - `RowCache`: when the visible page changes, build 200 `RowRender` values with
@@ -661,7 +704,7 @@ impl TableDelegate for TimelineDelegate {
   removing a chip removes the clause. The text and the chips cannot diverge.
 - Parse errors underline the token and show a suggestion; the last valid query
   stays active.
-- Debounce 120 ms; show the old result at 40% opacity while pending.
+- Debounce 150 ms (as built); show the old result at 60 % opacity while pending.
 
 ### 7.6 Histogram
 
@@ -673,6 +716,14 @@ impl TableDelegate for TimelineDelegate {
 - When sorted non-chronologically, the label changes to "density by time
   (unsorted)" and brushing still filters by time (it does not pretend to be a
   scrollbar).
+
+> **v0.1 as built (`crates/app/src/strip.rs`, `stripview.rs`).** One plain bar
+> per bucket (no severity stacking, no viewport bracket). A drag or a click
+> selects the buckets between its ends and writes From and To; `Clear range`
+> and `Escape` (with the strip focused) clear them. Under the bars a line names
+> the hovered bucket or the brushed range, and rows without a usable time are
+> counted in words. The strip is not pixel-aligned with the table; the Time
+> column is the only sort.
 
 ### 7.7 Inspector
 
@@ -686,6 +737,23 @@ Three tabs, not stacked accordions:
 Context actions build filters, with the resulting count shown on hover before
 commit: `±5 min`, `+ same host`, `+ same user`, `− this source`. This is the
 feature that makes the tool credible in a report.
+
+> **v0.1 as built (`crates/app/src/pane.rs`, `inspector.rs`, `pivots.rs`,
+> `groups.rs`).** Four tabs: Fields, Provenance, Raw XML and Groups. Fields shows
+> the UTC instant, the local instant when the toggle is on, the raw FILETIME in
+> decimal and hex, the time status in words, the level word and shape, event ID,
+> provider, channel, computer, user, domain, message and flags; the text fields
+> carry a `Copy` button. Provenance shows the source file, its index, the locator
+> (`chunk N, chunk record M`), the row id, and the size, modified time and
+> SHA-256 recorded at ingest. Raw XML is re-read by the worker from the one
+> chunk; when the file moved or changed the pane offers `Choose file…` and
+> `Verify hash`. The four pivots are `Same computer`, `Same user`, `Same
+> provider and event ID` and `Within 5 minutes`; a pivot that cannot be built
+> stays visible, disabled, with its reason in words, and none shows a count
+> before commit. The Groups tab counts the shown rows by Level, Event ID,
+> Channel, Provider, Computer or User (top 50, then `Other` and `Without a
+> value`); a click adds the value to the filter bar and a second click removes
+> it.
 
 ### 7.8 Theming, fonts, DPI, IME, accessibility
 
@@ -706,6 +774,11 @@ feature that makes the tool credible in a report.
   Grid cell semantics are still limited upstream — we ship keyboard-complete
   operation, a "copy selection as text report" action, and a documented
   limitation. We do not claim full screen-reader grid support in v1.
+
+> **v0.1 as built.** Two themes, dark (default) and light, switched with
+> `Ctrl+Shift+L` or the title-bar button; there is no high-contrast theme. The
+> histogram strip carries an `aria_label` with its range and event count; no
+> other accessibility work was done.
 
 ### 7.9 Empty, loading, and error states
 
@@ -790,10 +863,14 @@ architectural commitments are:
 5. SQLite is bundled, read-only, defensive, extension-disabled, and opened on a
    copy that includes WAL/SHM.
 6. CSV export prefixes `= + - @ TAB CR` cells to prevent formula injection.
-7. No network capability, no telemetry, no auto-update in v1. `cargo-deny` bans
-   HTTP/TLS crates in the release graph.
+7. No network capability, no telemetry, no auto-update in v1. **v0.1 as
+   built:** `deny.toml` has no ban list for HTTP or TLS crates; `gpui-kit`'s
+   `assets` feature pulls `hyper`, `rustls`, `ring` and `tokio` into the graph
+   (ADR-029 dependency note), and Nenrin calls none of it.
 8. `#![deny(unsafe_code)]` in first-party crates; the only exception is a small
-   `nenrin-platform` Windows module with documented `SAFETY` comments.
+   `nenrin-platform` Windows module with documented `SAFETY` comments. **v0.1 as
+   built:** the exception is `crates/core/src/host/limits.rs`, module `job`,
+   `#[cfg(windows)]` (ADR-009).
 9. Reproducible release builds (`--locked`, `SOURCE_DATE_EPOCH`, path remapping),
    SBOM, and build provenance attestation.
 

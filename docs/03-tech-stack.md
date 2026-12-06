@@ -5,6 +5,34 @@ Caret requirements are allowed for stable crates; the **GPUI family is pinned
 exactly** because its API moves with Zed's snapshots. `Cargo.lock` is committed
 and CI uses `--locked` everywhere.
 
+> **v0.1 as built (checked against `Cargo.toml`, `crates/*/Cargo.toml`,
+> `rust-toolchain.toml`, `deny.toml` on 2026-12-06).** The tables in §2 and §3
+> are the target set. What v0.1 actually depends on:
+>
+> | Crate | Where | Version and features |
+> |---|---|---|
+> | `gpui-kit` | app | `=0.12.0`, `default-features = false`, features `gpui-pre`, `component`, `assets`, `x11`; no dev-dependency and no `test-support` |
+> | `jiff` | app | `0.2`, features `std`, `tz-system`, `tzdb-zoneinfo`, `tzdb-bundle-platform` (display zone only) |
+> | `evtx` | core | `0.15.1`, `default-features = false`, feature `multithreading` |
+> | `sha2` | core | `0.11` |
+> | `serde` | core | `1`, feature `derive` |
+> | `serde_json` | core | `1`, feature `preserve_order` |
+> | `thiserror` | core | `2` |
+> | `memchr` | core | `2` |
+> | `rustc-hash` | core | `2` |
+> | `rayon` | core | `1.12` |
+> | `rustix` | core, Linux only | `1.1`, features `std`, `process`, `thread` (worker memory cap, `no_new_privs`) |
+> | `windows-sys` | core, Windows only | `0.61`, features `Win32_Foundation`, `Win32_Security`, `Win32_System_JobObjects`, `Win32_System_Threading` (Job Object) |
+> | dev | core | `insta 1`, `proptest 1`, `tempfile 3` |
+>
+> Not in v0.1, so every row below that names them is target design: `rfd`,
+> `dunce`, `blake3`, `xxhash-rust`, `bitflags`, `smallvec`, `roaring`, `memmap2`,
+> `bytemuck`, `crc32c`, `parking_lot`, `regex`, `unicode-segmentation`, `csv`,
+> `rusqlite`, `encoding_rs`, `crossbeam-channel`, `postcard`, `clap`, `anyhow`,
+> `tracing`, `tracing-subscriber`, `tracing-appender`, `walkdir`, `zip`,
+> `windows`, `libc`, `criterion`, `iai-callgrind`, `dhat`. The file dialog is
+> `gpui-kit`'s own path prompt, so `rfd` was never needed.
+
 ---
 
 ## 1. Toolchain
@@ -16,20 +44,21 @@ and CI uses `--locked` everywhere.
 | Host dev | Linux x86_64 | X11 + Wayland; Vulkan/GL for GPUI |
 | Product target | `x86_64-pc-windows-msvc` | MSVC only; no GNU, no 32-bit |
 | CI | `ubuntu-latest`, `windows-latest` | Windows is a required gate, not a canary |
-| Windows image | Server 2025, VS 2022 17.14, SDK 10.0.26100, Inno Setup 6.7.1 | `windows-latest` as of 2026-11-30; pin `windows-2025` for releases |
+| Windows image | Server 2025, VS 2022 17.14, SDK 10.0.26100, Inno Setup 6.7.1 | `windows-latest` as of 2026-11-30; pin `windows-2025` for releases. **Unverified:** these runner details were asserted by agents and never checked (see `docs/findings.md`, standing items) |
 | Linker | MSVC `link.exe` for release | `lld-link` is a dev-only speedup; do not ship a different linker than CI |
-| CRT | `+crt-static` | No VC++ redistributable; no DLL boundary allocation |
+| CRT | `+crt-static` | Target. **Not set in v0.1:** there is no `.cargo/config.toml` and no `RUSTFLAGS` in the workflows, so the Windows binaries link the dynamic CRT |
 | Debug info | `debug = 1` in release, PDB archived | Symbolised crash reports are mandatory for a forensic tool |
 
-`rust-toolchain.toml`:
+`rust-toolchain.toml` (as built):
 
 ```toml
 [toolchain]
 channel = "1.100.1"
 profile = "minimal"
-components = ["rustfmt", "clippy", "llvm-tools"]
-targets = ["x86_64-pc-windows-msvc"]
+components = ["rustfmt", "clippy"]
 ```
+
+The target list and `llvm-tools` of the sketch below are not in the file.
 
 `rustup target add x86_64-pc-windows-msvc` on Linux enables
 `cargo check --target x86_64-pc-windows-msvc`; use `cargo-xwin` for a fuller
@@ -151,11 +180,26 @@ archives. If archive import is added later, it gets a separate hardened path.
 
 `tarpaulin` is rejected: Linux-only and slower than `llvm-cov`.
 
+**v0.1 as built:** the dev dependencies are `insta`, `proptest` and `tempfile`
+in `nenrin-core`. There is no `criterion`, `iai-callgrind` or `dhat` crate, no
+`cargo-nextest` (CI runs `cargo test --workspace --locked`), no coverage job, no
+fuzz target and no `typos` or `cargo-machete` job. Performance numbers come from
+`#[ignore]`d tests and `benchmarks/`.
+
 ---
 
 ## 4. Build configuration
 
 ### 4.1 Workspace `Cargo.toml` (sketch)
+
+**v0.1 as built:** three members (`crates/core`, `crates/parser`, `crates/app`),
+no `[workspace.dependencies]` table (each crate names its own), no
+`rust-version`, no `repository`, and the workspace clippy lints are only
+`dbg_macro = "deny"` and `todo = "deny"`. `nenrin-core` tightens them per crate
+with `deny(clippy::unwrap_used, expect_used, indexing_slicing, panic)` outside
+tests. The release profile has no `incremental = false`; the dev profile has
+`opt-level = 1` and `debug = "line-tables-only"`, and dependencies build at
+`opt-level = 3`.
 
 ```toml
 [workspace]
@@ -262,6 +306,9 @@ rustflags = ["-C", "target-feature=+crt-static"]
 xtask = "run --package xtask --"
 ```
 
+**v0.1 as built:** the repository has no `.cargo/config.toml` and no `xtask`
+crate, so neither the static CRT nor the alias exists.
+
 Do **not** set `linker = "lld-link"` globally. If a developer wants it:
 
 ```
@@ -317,7 +364,10 @@ with a `.rc` that contains no `MANIFEST` line. The classic
 3. **No new network crate.** GPUI may pull an HTTP client transitively; we do
    not enable or initialise it. The E2E firewall test proves no outbound
    connection. `cargo-deny` bans direct additions of `reqwest`, `hyper`,
-   `curl`, `openssl`, `native-tls`.
+   `curl`, `openssl`, `native-tls`. **v0.1 as built:** `deny.toml` has no such
+   ban list (it checks advisories, licences, duplicate versions and sources),
+   and the firewall test does not exist; the app makes no network call, which
+   was checked by reading the code, not by a test.
 4. **Exact pins for the GPUI family.** `gpui-kit` and its `gpui-pre-*` snapshots
    move together. Upgrade only at a milestone boundary, in a dedicated PR, with
    the full Windows + Linux matrix and a 2-day budget.
@@ -325,13 +375,16 @@ with a `.rc` that contains no `MANIFEST` line. The classic
    Renovate/Dependabot groups updates weekly; majors are manual.
 6. **License allowlist:** MIT, Apache-2.0, BSD-2/3-Clause, ISC, Unicode-3.0,
    Zlib, OFL-1.1 (fonts). `cargo-deny` enforces it. Project licence is
-   proprietary, all rights reserved (ADR-030).
+   proprietary, all rights reserved (ADR-030). **v0.1 as built:** the allowlist
+   also carries `0BSD`, `MPL-2.0`, `CC0-1.0` and `BSL-1.0`.
 7. **No RC/pre-release dependencies** in the release graph. `postcard 2.0` and
    `smallvec 2.0` are RC at the time of writing; use `1.2` and `1.15`.
 8. **Unsafe:** denied in first-party crates. The single exception is
    `nenrin-app::platform_win` (job objects, high contrast), which carries
    `#[allow(unsafe_code)]` at module level and a `// SAFETY:` comment on every
-   block. `clippy::undocumented_unsafe_blocks` is denied there.
+   block. `clippy::undocumented_unsafe_blocks` is denied there. **v0.1 as
+   built:** the exception is `crates/core/src/host/limits.rs`, module `job`,
+   `#[cfg(windows)]`, with one `// SAFETY:` comment per `unsafe` block.
 
 ---
 
@@ -384,6 +437,13 @@ libssl-dev libzstd-dev libasound2-dev libpulse-dev libsecret-1-dev
 ```
 
 `libgtk-3-dev` is **not** needed: `rfd` uses the XDG portal by default.
+
+**v0.1 as built:** the workflows install a shorter list, in the `lint` and
+`test` jobs of `ci.yml` and in the Linux `build` job of `release.yml`:
+`pkg-config libfontconfig1-dev libfreetype-dev libx11-dev libx11-xcb-dev
+libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev
+libegl1-mesa-dev`.
 
 ### Windows
 
