@@ -236,3 +236,63 @@ fn an_abort_is_a_memory_limit_whose_detail_says_it_is_inferred() {
     assert!(report.issues[0].message.contains("probably"));
     assert!(report.issues[0].message.contains("signal 6"));
 }
+
+#[test]
+fn strings_from_the_worker_are_cut_to_the_parser_limit() {
+    use nenrin_core::ipc::write_event;
+    use nenrin_core::model::{Event, EventFlags, Locator, Provenance, Severity};
+    use nenrin_core::time::{Instant, TsPrecision, TsStatus};
+    let _serial = serial();
+    let dir = scratch("clamp");
+    let huge = "é".repeat(1 << 20);
+    let event = Event {
+        ts: Instant {
+            ts_utc_ns: 0,
+            precision: TsPrecision::Micros,
+            status: TsStatus::Ok,
+        },
+        ts_raw: 0,
+        tz_offset_min: Some(0),
+        event_code: Some(1),
+        provider: Some(huge.clone()),
+        channel: None,
+        host: Some(huge.clone()),
+        user: None,
+        domain: None,
+        level: None,
+        severity: Severity::Info,
+        message: huge,
+        provenance: Provenance {
+            source_id: [0; 16],
+            source_ix: 0,
+            locator: Locator {
+                chunk_index: 0,
+                event_record_id: 1,
+            },
+            ingest_run: 0,
+            parser_version: PARSER_VERSION,
+            flags: EventFlags::default(),
+        },
+    };
+    let mut bytes = stream(&[hello(PARSER_VERSION)]);
+    write_event(&mut bytes, &event).expect("event");
+    write_response(&mut bytes, &Response::RawXmlOk(String::new())).expect("frame");
+    let worker = script(&dir, &bytes, "exec sleep 60");
+    let mut got = Vec::new();
+    let _ = parse_source(
+        &config(worker),
+        &input(&dir),
+        IngestParams::default(),
+        &AtomicBool::new(false),
+        |e| got.push(e),
+        |_| true,
+    );
+    let [event] = got.as_slice() else {
+        panic!("one event expected, got {}", got.len());
+    };
+    // 256 characters of the message and its ellipsis make 257: nothing the parser sends is cut.
+    for text in [&event.provider, &event.host] {
+        assert_eq!(text.as_deref().map(|t| t.chars().count()), Some(257));
+    }
+    assert_eq!(event.message.chars().count(), 257);
+}

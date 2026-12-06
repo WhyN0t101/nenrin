@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-use crate::evtx_source::{IngestParams, IngestTick, SourceError};
+use crate::evtx_source::{IngestParams, IngestTick, MAX_MESSAGE_CHARS, SourceError};
 use crate::hash::{Fingerprint, fingerprint_file_until};
 use crate::ipc::{self, IpcError, Request, Response, SourceCheck};
 use crate::model::{
@@ -444,8 +444,9 @@ pub fn parse_source(
         |resp| {
             match resp {
                 Response::Started(fp) => started.set(Some(fp)),
-                Response::Event(event) => {
+                Response::Event(mut event) => {
                     events.set(events.get() + 1);
+                    clamp_event(&mut event);
                     sink(*event);
                 }
                 Response::Progress(t) => {
@@ -457,7 +458,11 @@ pub fn parse_source(
                     report,
                     fingerprint,
                 } => {
-                    outcome = Some(Ok((*report, fingerprint)));
+                    let mut report = *report;
+                    for issue in &mut report.issues {
+                        clamp(&mut issue.message);
+                    }
+                    outcome = Some(Ok((report, fingerprint)));
                     return Ok(Step::Stop);
                 }
                 Response::SourceFailed(e) => {
@@ -479,6 +484,31 @@ pub fn parse_source(
         RunEnd::Cancelled => Err(SourceError::Cancelled),
         RunEnd::Failed(failure) => partial(path, started.take(), events.get(), &failure, cancel),
     }
+}
+
+/// Longest string the host keeps from the worker: the longest message the parser builds
+/// ([`MAX_MESSAGE_CHARS`] and its ellipsis). A frame may carry 16 MiB per string, so the host
+/// does not trust the worker to have cut.
+const MAX_WORKER_CHARS: usize = MAX_MESSAGE_CHARS + 1;
+
+fn clamp(s: &mut String) {
+    if let Some((cut, _)) = s.char_indices().nth(MAX_WORKER_CHARS) {
+        s.truncate(cut);
+    }
+}
+
+fn clamp_event(event: &mut Event) {
+    let fields = [
+        &mut event.provider,
+        &mut event.channel,
+        &mut event.host,
+        &mut event.user,
+        &mut event.domain,
+    ];
+    for text in fields.into_iter().flatten() {
+        clamp(text);
+    }
+    clamp(&mut event.message);
 }
 
 /// One partial source for a worker that failed: what arrived stays, the failure is counted.
@@ -587,6 +617,18 @@ mod tests {
 
     fn failure() -> WorkerFailure {
         WorkerFailure::new(IssueCode::WorkerCrashed, "test")
+    }
+
+    #[test]
+    fn clamping_keeps_what_the_parser_may_send_and_cuts_the_rest() {
+        // The parser builds at most MAX_MESSAGE_CHARS characters and an ellipsis.
+        let mut ok = "é".repeat(256) + "…";
+        let before = ok.clone();
+        clamp(&mut ok);
+        assert_eq!(ok, before);
+        let mut long = "é".repeat(100_000);
+        clamp(&mut long);
+        assert_eq!(long.chars().count(), 257);
     }
 
     #[test]
