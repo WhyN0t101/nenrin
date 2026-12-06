@@ -200,6 +200,13 @@ fn hash_and_capture(
             captured.extend_from_slice(part.get(..part.len().min(room)).unwrap_or_default());
         }
         offset += n as u64;
+        // A file that grows while it is read must not make the pass endless.
+        if offset > recorded.size {
+            return Err(RawXmlError::SizeDiffers {
+                recorded: recorded.size,
+                found: offset,
+            });
+        }
     }
     if offset != recorded.size {
         return Err(RawXmlError::SizeDiffers {
@@ -316,6 +323,21 @@ mod tests {
         let got = raw_xml_verified(&copy, &locator, &recorded);
         std::fs::remove_file(&copy).expect("cleanup");
         assert_eq!(got.expect("verified"), expected);
+    }
+
+    #[test]
+    fn a_source_that_never_ends_is_refused_once_it_passes_the_recorded_size() {
+        let recorded = Fingerprint {
+            size: 3 << 20,
+            mtime: None,
+            sha256: [0; 32],
+        };
+        // Zeros without end: before the bound this loop never returned.
+        let result = hash_and_capture(&mut io::repeat(0), FILE_HEADER_BYTES, &recorded);
+        assert!(matches!(
+            result,
+            Err(RawXmlError::SizeDiffers { recorded: 3_145_728, found }) if found > 3_145_728
+        ));
     }
 
     fn capture(data: &[u8], recorded: &Fingerprint) -> Result<io::Result<Vec<u8>>, RawXmlError> {

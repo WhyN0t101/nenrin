@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use crate::evtx_source::{IngestParams, IngestTick, SourceError};
-use crate::hash::{Fingerprint, fingerprint_file};
+use crate::hash::{Fingerprint, fingerprint_file_until};
 use crate::ipc::{self, IpcError, Request, Response, SourceCheck};
 use crate::model::{
     Event, IssueCode, IssueSeverity, Locator, PARSER_VERSION, RecordIssue, SourceReport,
@@ -477,21 +477,38 @@ pub fn parse_source(
     match end {
         RunEnd::Stopped => outcome.unwrap_or(Err(SourceError::Cancelled)),
         RunEnd::Cancelled => Err(SourceError::Cancelled),
-        RunEnd::Failed(failure) => partial(path, started.take(), events.get(), &failure),
+        RunEnd::Failed(failure) => partial(path, started.take(), events.get(), &failure, cancel),
     }
 }
 
 /// One partial source for a worker that failed: what arrived stays, the failure is counted.
+///
+/// Hashing is not parsing, so the host may fingerprint the file when the worker died before it
+/// could say. That pass stops on `cancel`, reads no more than the file's size at the start, and
+/// when the file cannot be read any more the source keeps the worker's failure and gets an
+/// empty fingerprint (size 0, hash all zeros) instead of failing the whole load.
 fn partial(
     path: &Path,
     started: Option<Fingerprint>,
     events: u64,
     failure: &WorkerFailure,
+    cancel: &AtomicBool,
 ) -> Result<(SourceReport, Fingerprint), SourceError> {
-    // Hashing is not parsing, so the host may do it when the worker died before it could say.
+    let mut failure = failure.clone();
     let fingerprint = match started {
         Some(fp) => fp,
-        None => fingerprint_file(path).map_err(SourceError::from)?,
+        None => match fingerprint_file_until(path, cancel) {
+            Ok(Some(fp)) => fp,
+            Ok(None) => return Err(SourceError::Cancelled),
+            Err(e) => {
+                failure.detail = format!("{}; the file could not be read: {e}", failure.detail);
+                Fingerprint {
+                    size: 0,
+                    mtime: None,
+                    sha256: [0; 32],
+                }
+            }
+        },
     };
     let mut issue_counts = std::collections::BTreeMap::new();
     issue_counts.insert(failure.code, 1);
@@ -561,5 +578,35 @@ pub fn raw_xml(
             "cancelled",
         ))),
         RunEnd::Failed(f) => Err(worker(f)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failure() -> WorkerFailure {
+        WorkerFailure::new(IssueCode::WorkerCrashed, "test")
+    }
+
+    #[test]
+    fn a_cancelled_fallback_hash_is_a_cancel_not_a_report() {
+        let file = std::env::temp_dir().join(format!("nenrin-partial-{}", std::process::id()));
+        std::fs::write(&file, b"abc").expect("write");
+        let result = partial(&file, None, 0, &failure(), &AtomicBool::new(true));
+        let _ = std::fs::remove_file(&file);
+        assert!(matches!(result, Err(SourceError::Cancelled)));
+    }
+
+    #[test]
+    fn a_file_that_is_gone_keeps_the_worker_failure_as_a_partial_source() {
+        let gone = std::env::temp_dir().join(format!("nenrin-gone-{}", std::process::id()));
+        let (report, fingerprint) =
+            partial(&gone, None, 7, &failure(), &AtomicBool::new(false)).expect("a partial source");
+        assert_eq!(report.status, SourceStatus::Partial);
+        assert_eq!(report.records_ok, 7);
+        assert_eq!(report.issue_counts.get(&IssueCode::WorkerCrashed), Some(&1));
+        assert_eq!(fingerprint.size, 0);
+        assert!(report.issues[0].message.contains("could not be read"));
     }
 }
