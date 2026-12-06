@@ -247,3 +247,22 @@ A6-04 stays unexplained (`benchmarks/r1-app.md`). A6-07: 5M sum with the worker 
 | Silent exits seen during the run | not a bug: the owner closed the windows |
 
 Not verified in a window (owner decision 2026-12-06: skipped): the two fixes above, same-user pivot on an empty-user event, window minors (Provenance size, locator label, Verify hash on a missing file), a 1M-row set, Local time on the jiff build.
+
+## MiniMax review round 2 (2026-12-06, read-only reports checked by the orchestrator)
+
+Reports: `docs/reports/minimax-r2-ipc.md`, `minimax-r2-deadcode.md`, `minimax-r2-testgaps.md`, `minimax-r2-links.md`, `minimax-r2-claims.md`. None of these is fixed in v0.1.0; each is a candidate for the next round.
+
+| Finding | Severity | Status |
+|---------|----------|--------|
+| ipc 13: `decode_report` takes up to about 2 million issues from one 16 MiB `Done` frame; the host never applies `MAX_STORED_ISSUES` (1,000), so a hostile worker costs about 100 MiB on the host (size estimated from the field layout, not measured) | minor | open; confirmed by reading `ipc.rs:666-676` and `host/mod.rs:455-465` |
+| ipc 17: `clamp` uses `String::truncate`, which keeps the capacity, so a 16 MiB message stays a 16 MiB buffer for the life of the case | minor | open; confirmed in `host/mod.rs:494-498` |
+| ipc 16: up to 64 batches of 256 decoded responses can sit in the channel, each response up to 16 MiB; the real ceiling depends on pipe speed and was not measured | minor | open, unmeasured |
+| ipc 25: no total time or size budget per worker run; the silence timeout resets on every message | minor | open |
+| ipc 31: a descendant of a killed worker could hold the pipe open and leak the reader thread | minor | open, unsure: not tested |
+| No panic and no unchecked index or arithmetic on worker bytes in `ipc.rs` or `host/` (26 allocation and loop sites cleared) | note | confirmed by reading |
+| `RowView::ts_precision` has no caller in the workspace | note | open: use it in the inspector or delete it |
+| `verify_source_file` and `VerifyError` are called only by tests; the app verifies through `raw_xml_verified` | note | open |
+| `RawXmlError::ChangedWhileReading` is never constructed but is decoded from the wire and handled in the app; not dead | note | no action |
+| Test gap: `default_worker_path` (no test runs with `worker_path` unset), `raw_xml_with` in-process arms (the app always uses the worker) | minor | open. The report's rows for `apply_self`, `Job::new` and `Job::assign` were wrong: worker tests cover them (`crates/parser/tests/worker.rs`, memory cap and no-new-privs; Windows CI ran the Job Object test) |
+| Docs: two false claims in `docs/windows-run-checklist.md` (sample URL, worker-failed wording) | minor | fixed (`ead0eb3`) |
+| Docs: 27 broken paths of 471; 14 are plans in `docs/04-testing.md`, `docs/05-ci-windows.md` and `docs/design/v0.1-ui.md` that were never built or renamed, 7 are the `docs/09` shorthand, the rest are outputs of the Windows run | note | no action; they describe the long-term design |
