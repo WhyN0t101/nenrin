@@ -212,7 +212,17 @@ independent oracle of the filter test and should stay separate.
 - The two `pub(crate)` items without a doc comment (`store.rs:452`, `evtx_source.rs:154-155`) were
   left as they are; they are not public items.
 
-## 7. Command outputs
+## 7. Commits
+
+| Commit | Message | Reason |
+|---|---|---|
+| `ebcedd3` | `DOCS: add missing doc comments to public core items` | The nine doc comments of section 1; comments only. |
+| `2ec3ae0` | `DOCS: add minimax review report` | This report. |
+| (this commit) | `DOCS: list commits in minimax review report` | The table above; AGENTS.md asks a report to list its commits. |
+
+Tests added: none, because nothing but comments and a report changed.
+
+## 8. Command outputs
 
 All three ran in `/home/whoami/Projects/nenrin-comments` with
 `export CARGO_TARGET_DIR="$HOME/.cache/nenrin-target"`.
