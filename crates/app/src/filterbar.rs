@@ -20,9 +20,9 @@ use gpui_kit::{
 use nenrin_core::store::Store;
 
 use crate::{
-    form::{FilterForm, FormErrors, Kind, level_word},
+    form::{FilterForm, FormErrors, Kind, level_word, retext_time},
     theme::{Palette, color},
-    tz::ZoneMode,
+    tz::{self, ZoneMode},
 };
 
 const SEARCH_ROW_HEIGHT: f32 = 40.0;
@@ -105,7 +105,11 @@ fn level_facets() -> Vec<Facet> {
         .into_iter()
         .map(|level| Facet {
             value: level.to_string(),
-            label: level_word(level).into(),
+            label: match level {
+                // Two items would otherwise both read "Information".
+                0 => "Information (LogAlways)".into(),
+                _ => level_word(level).into(),
+            },
         })
         .collect()
 }
@@ -261,17 +265,32 @@ impl FilterBar {
         if zone == self.zone {
             return;
         }
+        let old = tz::provider(self.zone);
         self.zone = zone;
         let (from, to) = (
             format!("From ({})", zone.label()),
             format!("To ({})", zone.label()),
         );
-        // The typed text keeps its digits: it is now read in the other zone, which the label says.
         for (input, text) in [(&self.from, from), (&self.to, to)] {
             input.update(cx, |state, cx| state.set_placeholder(text, window, cx));
         }
-        // Without a time range the zone changes nothing the scan selects (N3).
-        if self.form.has_time_range() {
+        // The typed times keep their instants: the text is rewritten for the new zone, so the
+        // scan selects what it selected before (N3: nothing to rescan). A text the new zone
+        // cannot name (repeated hour) stays as typed and the rescan reads it in the new zone.
+        let (from_text, from_exact) = retext_time(&self.form.from, old, tz::provider(zone));
+        let (to_text, to_exact) = retext_time(&self.form.to, old, tz::provider(zone));
+        let (old_from, old_to) = (self.form.from.clone(), self.form.to.clone());
+        self.form.from = from_text.clone();
+        self.form.to = to_text.clone();
+        for (input, text, old_text) in [
+            (&self.from, from_text, old_from),
+            (&self.to, to_text, old_to),
+        ] {
+            if text != old_text {
+                input.update(cx, |state, cx| state.set_value(text, window, cx));
+            }
+        }
+        if !(from_exact && to_exact) {
             cx.emit(FilterBarEvent::Changed { debounce: false });
         }
         cx.notify();

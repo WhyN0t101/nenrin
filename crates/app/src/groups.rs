@@ -279,6 +279,25 @@ mod tests {
     }
 
     #[test]
+    fn group_level_words_equal_the_table_words_for_every_level() {
+        // Plan section 6.4; level 0 reads Information as in the table; 9 is out of range.
+        let expected = [
+            (0_u8, "Information"),
+            (1, "Critical"),
+            (2, "Error"),
+            (3, "Warning"),
+            (4, "Information"),
+            (5, "Verbose"),
+            (9, "Unknown"),
+        ];
+        for (level, word) in expected {
+            assert_eq!(row_label(Column::Level, &level.to_string()), word);
+            let marker = crate::severity::label(crate::severity::of_level(Some(level)));
+            assert_eq!(marker, word, "pane marker for level {level}");
+        }
+    }
+
+    #[test]
     fn levels_show_their_words_and_other_columns_their_values() {
         assert_eq!(row_label(Column::Level, "2"), "Error");
         assert_eq!(row_label(Column::EventId, "4624"), "4624");
