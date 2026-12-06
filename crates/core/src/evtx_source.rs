@@ -701,6 +701,24 @@ const ACTOR_BY_EVENT_ID: &[(u32, Actor)] = &[
     (4758, Actor::Subject),
     (4759, Actor::Subject),
     (4767, Actor::Subject),
+    // Distribution (security-disabled) group events; `Subject*` is the requester, `Target*`
+    // the group: Microsoft Learn, "Audit Distribution Group Management" (4744 to 4753,
+    // 4759 to 4763) and event 4764 under "Audit Security Group Management".
+    (4744, Actor::Subject),
+    (4745, Actor::Subject),
+    (4746, Actor::Subject),
+    (4747, Actor::Subject),
+    (4748, Actor::Subject),
+    (4749, Actor::Subject),
+    (4750, Actor::Subject),
+    (4751, Actor::Subject),
+    (4752, Actor::Subject),
+    (4753, Actor::Subject),
+    (4760, Actor::Subject),
+    (4761, Actor::Subject),
+    (4762, Actor::Subject),
+    (4763, Actor::Subject),
+    (4764, Actor::Subject),
 ];
 
 /// Account of the event as `(user, domain)`. Ids in [`ACTOR_BY_EVENT_ID`] use their listed
@@ -934,6 +952,7 @@ mod tests {
         subject_4734: 4734, subject_4735: 4735, subject_4737: 4737, subject_4741: 4741,
         subject_4742: 4742, subject_4743: 4743, subject_4754: 4754, subject_4755: 4755,
         subject_4758: 4758, subject_4759: 4759);
+    actor_tests!("actor", "ACTORDOM"; subject_4744: 4744, subject_4745: 4745, subject_4746: 4746, subject_4747: 4747, subject_4748: 4748, subject_4749: 4749, subject_4750: 4750, subject_4751: 4751, subject_4752: 4752, subject_4753: 4753, subject_4760: 4760, subject_4761: 4761, subject_4762: 4762, subject_4763: 4763, subject_4764: 4764);
 
     #[test]
     fn logoff_4647_has_only_subject_fields_and_uses_them() {
