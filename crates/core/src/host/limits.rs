@@ -12,7 +12,9 @@ use std::io;
 /// Default cap per worker: 2 GiB (ADR-009).
 pub const DEFAULT_MEMORY_LIMIT: u64 = 2 << 30;
 
-/// Applies the cap to the calling process. Called by the worker before it reads any input.
+/// Applies the cap and `no_new_privs` to the calling process. Called by the worker before it
+/// reads any input. `no_new_privs` keeps a hostile file from gaining rights through a setuid
+/// or file-capability binary the worker might be tricked into running; it cannot be undone.
 #[cfg(target_os = "linux")]
 pub fn apply_self(bytes: u64) -> io::Result<()> {
     use rustix::process::{Resource, Rlimit, setrlimit};
@@ -23,7 +25,8 @@ pub fn apply_self(bytes: u64) -> io::Result<()> {
             maximum: Some(bytes),
         },
     )
-    .map_err(io::Error::from)
+    .map_err(io::Error::from)?;
+    rustix::thread::set_no_new_privs(true).map_err(io::Error::from)
 }
 
 /// On Windows the host applies the cap through the Job Object; nothing to do in the worker.

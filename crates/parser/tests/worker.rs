@@ -403,3 +403,29 @@ fn a_worker_without_a_usable_memory_cap_refuses_to_run() {
         assert_eq!(status.code(), Some(3), "{args:?}");
     }
 }
+
+/// Linux only: the worker sets `PR_SET_NO_NEW_PRIVS` on itself before it reads a request.
+/// The flag is read from the real process, after the worker said Hello (so after start-up)
+/// and while it waits for its request.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_worker_runs_with_no_new_privileges() {
+    use std::process::{Command, Stdio};
+    let mut worker = Command::new(env!("CARGO_BIN_EXE_nenrin-parser"))
+        .arg("--memory-limit=2147483648")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn worker");
+    let mut stdout = worker.stdout.take().expect("stdout");
+    nenrin_core::ipc::read_header(&mut stdout).expect("worker header");
+    let status = std::fs::read_to_string(format!("/proc/{}/status", worker.id()));
+    drop(worker.stdin.take());
+    worker.wait().expect("reap worker");
+    let status = status.expect("read worker status");
+    let flag = status
+        .lines()
+        .find_map(|l| l.strip_prefix("NoNewPrivs:"))
+        .map(str::trim);
+    assert_eq!(flag, Some("1"));
+}
