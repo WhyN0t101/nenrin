@@ -235,3 +235,15 @@ Reports: `docs/audits/audit-8a-r1b.md` (histogram, brush, pivots, groups) and `d
 | 8b N6 actions pinned by tag | note | fixed (all three workflows pinned by SHA with the tag in a comment) |
 
 A6-04 stays unexplained (`benchmarks/r1-app.md`). A6-07: 5M sum with the worker 1,412 MiB in the fix round; CI and Windows readings pending. Audit 7 items F2, F3, F6, N1, N3 and T3 are closed by R1 (audit 8b item 14).
+
+## Window run 2026-12-06 (workspace 3, `integrate/r1`)
+
+| Finding | Status |
+|---------|--------|
+| Groups Level label "Unknown" where the table says "Information" (level 0) | fixed (`9b4a55e`, one `severity::of_level` path) |
+| Zone toggle moved the typed From/To range by the offset | fixed (`2cceb1c`, instants kept; a repeated-hour text stays as typed and rescans) |
+| Killed worker: app stays alive, one partial source, issue "the parser process stopped unexpectedly; the source is partial (the process ended: signal: 9 (SIGKILL))" | passed |
+| Close during a 2-file load leaves no `nenrin-parser` | passed (8-file load not tested) |
+| Silent exits seen during the run | not a bug: the owner closed the windows |
+
+Not verified in a window (owner decision 2026-12-06: skipped): the two fixes above, same-user pivot on an empty-user event, window minors (Provenance size, locator label, Verify hash on a missing file), a 1M-row set, Local time on the jiff build.
