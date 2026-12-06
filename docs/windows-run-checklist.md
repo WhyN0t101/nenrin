@@ -21,14 +21,19 @@ Each step has one expected result. If a step fails, stop, note the step number, 
 10. Export the filtered view (use the export action in the app). **Expect:** a file is written to the chosen folder; its row count equals the filtered count; `Get-FileHash` of the original `.evtx` is unchanged from step 4.
 11. Switch to the light theme (Ctrl+Shift+L). **Expect:** all panes switch to light; text stays readable in table, filter bar and inspector; Ctrl+Shift+L again returns to dark.
 
-## Failure paths
+## Failure paths and Job Object
 
 12. Close the app. Start it again and open the sample, then, while the status bar still shows loading, open Task Manager and end `nenrin-parser.exe`. **Expect:** the app stays open and shows a clear worker-failed message; no crash dialog; the UI still responds.
 13. After step 12, open the sample again. **Expect:** it loads normally and a new `nenrin-parser.exe` appears.
 14. Start a load of the sample and close the window while it is loading. **Expect:** within 5 s neither `nenrin.exe` nor `nenrin-parser.exe` is listed in Task Manager (Details tab).
 
+15. Job Object, close the app. Open the sample, wait until the load finishes, then close the window with the title-bar close button. **Expect:** within 5 s neither `nenrin.exe` nor `nenrin-parser.exe` is listed in Task Manager (Details tab), and none reappears after 30 s. Repeat once with the load still running; same result.
+16. Job Object, kill the app. Open the sample and, while the status bar shows loading, end `nenrin.exe` (not the worker) in Task Manager with "End task" (Details tab, "End process tree" off). **Expect:** `nenrin-parser.exe` disappears from the Details tab within 5 s, because closing the job handle kills the job (`KILL_ON_JOB_CLOSE`).
+17. Job Object, kill the worker mid-load, again with attention to the job. Open the sample, end `nenrin-parser.exe` in Task Manager while loading, then open the sample again. **Expect:** the app shows the worker-failed message once (step 12), and the second load starts a new `nenrin-parser.exe` that is the only one listed; no stale worker from the first load remains.
+18. Spawn-to-assign window (record only, not a pass or fail). The worker is spawned first and assigned to the job right after, so it is unlimited and unkillable-by-job for that short time. Open the sample five times in a row, ending `nenrin.exe` each time at a random moment within 1 s of the open (Task Manager "End task" on `nenrin.exe`). **Expect:** no result is required; record per attempt whether `nenrin-parser.exe` was still listed 5 s later. Any survivor goes to the orchestrator as a finding (audit 8b W8); do not try to fix it here.
+
 ## Record and report
 
-Record in a text file: Windows version and build; CPU, RAM, GPU; display refresh rate; artifact run id and commit sha; per step pass or fail; time from double-click to first paint (step 5); time from opening the sample to 62,031 events (step 6); peak working set of `nenrin.exe` and `nenrin-parser.exe` during step 6 (Task Manager, Details tab, add column "Peak working set"); any dialog or log text verbatim; a screenshot for steps 6, 9 and 11.
+Record in a text file: Windows version and build; CPU, RAM, GPU; display refresh rate; artifact run id and commit sha; per step pass or fail; time from double-click to first paint (step 5); time from opening the sample to 62,031 events (step 6); peak working set of `nenrin.exe` and `nenrin-parser.exe` during step 6 (Task Manager, Details tab, add column "Peak working set"); any dialog or log text verbatim; a screenshot for steps 6, 9 and 11; for steps 15 to 18 the Task Manager Details list after each attempt.
 
 Report to the orchestrator: commit the text file and screenshots as `benchmarks/r1-windows-run.md` and `benchmarks/r1-windows-*.png` on `integrate/r1`, or send them to the orchestrator session. A failed step blocks the tag until the orchestrator records it in `docs/findings.md`.
