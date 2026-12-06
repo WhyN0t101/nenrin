@@ -166,10 +166,7 @@ impl Shell {
                             .then(|| value.parse::<u8>().ok())
                             .flatten();
                         let label = match level {
-                            Some(l) => severity::marker(
-                                nenrin_core::model::Severity::from_evtx_level(Some(l)),
-                                cx,
-                            )
+                            Some(l) => severity::marker(severity::of_level(Some(l)), cx)
                             .into_any_element(),
                             None => div()
                                 .child(groups::row_label(column, value))

@@ -194,17 +194,9 @@ fn parse_end(
     parsed
 }
 
-/// EVTX's own word for a level (plan section 6.4).
+/// The table's word for a raw level (plan section 6.4).
 pub fn level_word(level: u8) -> &'static str {
-    match level {
-        0 => "Log always",
-        1 => "Critical",
-        2 => "Error",
-        3 => "Warning",
-        4 => "Information",
-        5 => "Verbose",
-        _ => "Unknown",
-    }
+    crate::severity::label(crate::severity::of_level(Some(level)))
 }
 
 #[cfg(test)]

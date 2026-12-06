@@ -105,7 +105,11 @@ fn level_facets() -> Vec<Facet> {
         .into_iter()
         .map(|level| Facet {
             value: level.to_string(),
-            label: level_word(level).into(),
+            label: match level {
+                // Two items would otherwise both read "Information".
+                0 => "Information (LogAlways)".into(),
+                _ => level_word(level).into(),
+            },
         })
         .collect()
 }

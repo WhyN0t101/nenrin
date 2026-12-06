@@ -20,6 +20,16 @@ pub fn label(severity: Severity) -> &'static str {
     }
 }
 
+/// Severity of a raw EVTX level. Level 0 (LogAlways) reads as Information, as Windows Event
+/// Viewer shows it (owner decision 2026-12-04). Every path from a raw level to a word or shape
+/// goes through here, so the table, Groups tab, pick list and chips cannot disagree.
+pub fn of_level(level: Option<u8>) -> Severity {
+    match level {
+        Some(0) => Severity::Info,
+        other => Severity::from_evtx_level(other),
+    }
+}
+
 /// Bundled SVG for the severity shape.
 pub fn icon_path(severity: Severity) -> &'static str {
     match severity {
