@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::VERSION;
 use crate::filter::{Filter, FilterResult, SortDir};
 use crate::hash::{Fingerprint, to_hex};
-use crate::model::PARSER_VERSION;
+use crate::model::{PARSER_VERSION, SourceReport, SourceStatus};
 use crate::store::{RowView, Store};
 use crate::time::TsStatus;
 
@@ -56,6 +56,8 @@ pub enum Format {
 pub struct ExportSource<'a> {
     pub path: &'a Path,
     pub fingerprint: &'a Fingerprint,
+    /// How the load of this source ended; the manifest records it so a partial source shows.
+    pub report: &'a SourceReport,
 }
 
 /// What to export and where. `result` must come from `store.filter(filter)`.
@@ -583,6 +585,17 @@ fn manifest_json(req: &ExportRequest<'_>, rows: u64, sha256: &[u8; 32]) -> Strin
                 "size": s.fingerprint.size,
                 "mtime_utc": s.fingerprint.mtime.map(format_system_time),
                 "sha256": s.fingerprint.sha256_hex(),
+                "status": match s.report.status {
+                    SourceStatus::Complete => "complete",
+                    SourceStatus::Partial => "partial",
+                    SourceStatus::Failed => "failed",
+                    SourceStatus::Cancelled => "cancelled",
+                },
+                "records_ok": s.report.records_ok,
+                "records_skipped": s.report.records_skipped,
+                "issue_counts": s.report.issue_counts.iter()
+                    .map(|(code, n)| (format!("{code:?}"), json!(n)))
+                    .collect::<serde_json::Map<String, Value>>(),
             })
         })
         .collect();

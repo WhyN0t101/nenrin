@@ -10,7 +10,10 @@ use nenrin_core::export::{
 };
 use nenrin_core::filter::{Filter, SortDir};
 use nenrin_core::hash::Fingerprint;
-use nenrin_core::model::{Event, EventFlags, Locator, PARSER_VERSION, Provenance, Severity};
+use nenrin_core::model::{
+    Event, EventFlags, IssueCode, Locator, PARSER_VERSION, Provenance, Severity, SourceReport,
+    SourceStatus,
+};
 use nenrin_core::store::{Store, StoreBuilder};
 use nenrin_core::time::{Instant, TsPrecision, TsStatus};
 use serde_json::{Value, json};
@@ -88,6 +91,26 @@ fn five_rows() -> Store {
     ])
 }
 
+fn report_with(status: SourceStatus, records_ok: u64, issues: &[(IssueCode, u64)]) -> SourceReport {
+    SourceReport {
+        source_id: [0; 16],
+        source_bytes: 0,
+        records_ok,
+        records_skipped: 0,
+        chunks_ok: 0,
+        chunks_skipped: 0,
+        chunks_empty: 0,
+        issues: Vec::new(),
+        issue_counts: issues.iter().copied().collect(),
+        status,
+    }
+}
+
+fn complete() -> &'static SourceReport {
+    static R: std::sync::OnceLock<SourceReport> = std::sync::OnceLock::new();
+    R.get_or_init(|| report_with(SourceStatus::Complete, 5, &[]))
+}
+
 fn fingerprint() -> Fingerprint {
     Fingerprint {
         size: 4096,
@@ -115,6 +138,7 @@ fn export_to_temp(
     let sources = [ExportSource {
         path: Path::new(SRC),
         fingerprint: &fp,
+        report: complete(),
     }];
     let outcome = export(
         &ExportRequest {
@@ -307,7 +331,11 @@ fn the_manifest_records_the_export_and_its_hash_matches_the_file() {
             "path": SRC,
             "size": 4096,
             "mtime_utc": "2020-01-02T03:04:05Z",
-            "sha256": "ab".repeat(32)
+            "sha256": "ab".repeat(32),
+            "status": "complete",
+            "records_ok": 5,
+            "records_skipped": 0,
+            "issue_counts": {}
         })
     );
     assert_eq!(
@@ -336,6 +364,7 @@ fn an_output_that_is_an_input_is_refused_and_the_input_is_untouched() {
     let sources = [ExportSource {
         path: &evidence,
         fingerprint: &fp,
+        report: complete(),
     }];
     let err = export(
         &ExportRequest {
@@ -369,6 +398,7 @@ fn an_existing_output_is_kept_unless_overwrite_is_given() {
     let sources = [ExportSource {
         path: Path::new(SRC),
         fingerprint: &fp,
+        report: complete(),
     }];
     let go = |overwrite| {
         export(
@@ -408,6 +438,7 @@ fn a_cancelled_export_leaves_no_file_at_all() {
     let sources = [ExportSource {
         path: Path::new(SRC),
         fingerprint: &fp,
+        report: complete(),
     }];
     let tmp = tempfile::tempdir().expect("tempdir");
     let out = tmp.path().join("c.csv");
@@ -445,6 +476,7 @@ fn a_failed_write_leaves_no_file() {
     let sources = [ExportSource {
         path: Path::new(SRC),
         fingerprint: &fp,
+        report: complete(),
     }];
     let tmp = tempfile::tempdir().expect("tempdir");
     // The folder of the output does not exist.
@@ -481,6 +513,7 @@ fn a_manifest_that_would_replace_an_input_is_refused() {
     let sources = [ExportSource {
         path: &evidence,
         fingerprint: &fp,
+        report: complete(),
     }];
     let err = export(
         &ExportRequest {
@@ -515,6 +548,7 @@ fn export_five(
     let sources = [ExportSource {
         path: Path::new(SRC),
         fingerprint: &fp,
+        report: complete(),
     }];
     export(
         &ExportRequest {
@@ -626,4 +660,60 @@ fn bidirectional_controls_are_stripped_from_csv_cells_only() {
     let line: Value = serde_json::from_str(std::fs::read_to_string(&run.out).expect("read").trim())
         .expect("json");
     assert_eq!(line["message"], "x\u{202E}y");
+}
+
+#[test]
+fn the_manifest_shows_which_source_is_partial_and_why() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = tmp.path().join("p.csv");
+    let store = five_rows();
+    let result = store.filter(&Filter::default());
+    let fp = fingerprint();
+    let partial = report_with(
+        SourceStatus::Partial,
+        3,
+        &[(IssueCode::WorkerCrashed, 1), (IssueCode::ChunkInvalid, 2)],
+    );
+    let sources = [
+        ExportSource {
+            path: Path::new(SRC),
+            fingerprint: &fp,
+            report: &partial,
+        },
+        ExportSource {
+            path: Path::new("/evidence/b.evtx"),
+            fingerprint: &fp,
+            report: complete(),
+        },
+    ];
+    let outcome = export(
+        &ExportRequest {
+            store: &store,
+            result: &result,
+            filter: &Filter::default(),
+            dir: SortDir::Asc,
+            zone: "UTC",
+            sources: &sources,
+            format: Format::Csv,
+            output: &out,
+            overwrite: false,
+        },
+        &AtomicBool::new(false),
+        &|_, _| {},
+    )
+    .expect("export");
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(&outcome.manifest).expect("manifest"))
+            .expect("json");
+    let first = &manifest["sources"][0];
+    assert_eq!(first["status"], "partial");
+    assert_eq!(first["records_ok"], 3);
+    assert_eq!(first["records_skipped"], 0);
+    assert_eq!(
+        first["issue_counts"],
+        json!({"ChunkInvalid": 2, "WorkerCrashed": 1})
+    );
+    let second = &manifest["sources"][1];
+    assert_eq!(second["status"], "complete");
+    assert_eq!(second["issue_counts"], json!({}));
 }
