@@ -88,12 +88,6 @@ impl FilterForm {
         *self == Self::default()
     }
 
-    /// True when a From or To value is typed: only then does the zone change what the filter
-    /// selects, so only then must a zone switch rescan (N3, audit 7).
-    pub fn has_time_range(&self) -> bool {
-        !self.from.trim().is_empty() || !self.to.trim().is_empty()
-    }
-
     /// Converts the form to a core filter, reading the time fields in `zone`.
     /// A wrong field is reported and the filter is not built.
     pub fn to_filter(&self, zone: &dyn OffsetProvider) -> Result<Filter, FormErrors> {
@@ -194,6 +188,29 @@ fn parse_end(
     parsed
 }
 
+/// A From or To text re-read for a zone switch: `text` names the same instant in `to` as it
+/// named in `from`. A blank text and a text that does not parse in `from` come back as typed (an
+/// invalid field keeps its error mark; nothing is guessed). The flag is false when no text in
+/// `to` names that instant: the repeated hour of a clock change, where the later reading cannot
+/// be typed. The text is then kept as typed and the caller must rescan, since it now reads as
+/// another instant.
+pub fn retext_time(
+    text: &str,
+    from: &dyn OffsetProvider,
+    to: &dyn OffsetProvider,
+) -> (String, bool) {
+    if text.trim().is_empty() {
+        return (text.to_string(), true);
+    }
+    let Some(ns) = tz::parse_in_zone(text, from) else {
+        return (text.to_string(), true);
+    };
+    match crate::strip::instant_text(ns, to) {
+        Some(shown) if tz::parse_in_zone(&shown, to) == Some(ns) => (shown, true),
+        _ => (text.to_string(), false),
+    }
+}
+
 /// The table's word for a raw level (plan section 6.4).
 pub fn level_word(level: u8) -> &'static str {
     crate::severity::label(crate::severity::of_level(Some(level)))
@@ -202,26 +219,71 @@ pub fn level_word(level: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tz::Utc;
+    use crate::tz::{FixedOffset, Utc};
+
+    /// US Eastern 2024: UTC-5, UTC-4 from 2024-03-10 07:00 UTC to 2024-11-03 06:00 UTC.
+    struct Eastern;
+    impl OffsetProvider for Eastern {
+        fn offset_secs(&self, utc_secs: i64) -> i32 {
+            if (1_710_054_000..1_730_613_600).contains(&utc_secs) {
+                -4 * 3600
+            } else {
+                -5 * 3600
+            }
+        }
+    }
 
     #[test]
-    fn only_a_typed_from_or_to_makes_the_zone_matter() {
-        assert!(!FilterForm::default().has_time_range());
-        let blanks = FilterForm {
-            from: "  ".into(),
-            event_ids: "4624".into(),
+    fn a_zone_switch_keeps_the_instants_of_from_and_to() {
+        let plus2 = FixedOffset(2 * 3600);
+        let utc_form = FilterForm {
+            from: "2024-01-01 10:00:00".into(),
+            to: "2024-01-01 11:30:15.5".into(),
             ..FilterForm::default()
         };
-        assert!(!blanks.has_time_range());
-        let from = FilterForm {
-            from: "2024-01-01".into(),
+        let before = utc_form.to_filter(&Utc).expect("valid").time_range;
+        assert_eq!(
+            retext_time(&utc_form.from, &Utc, &plus2),
+            ("2024-01-01 12:00:00".to_string(), true)
+        );
+        let shown = FilterForm {
+            from: retext_time(&utc_form.from, &Utc, &plus2).0,
+            to: retext_time(&utc_form.to, &Utc, &plus2).0,
             ..FilterForm::default()
         };
-        let to = FilterForm {
-            to: "2024-01-02".into(),
+        assert_eq!(shown.to, "2024-01-01 13:30:15.5");
+        assert_eq!(shown.to_filter(&plus2).expect("valid").time_range, before);
+        let back = FilterForm {
+            from: retext_time(&shown.from, &plus2, &Utc).0,
+            to: retext_time(&shown.to, &plus2, &Utc).0,
             ..FilterForm::default()
         };
-        assert!(from.has_time_range() && to.has_time_range());
+        assert_eq!((back.from, back.to), (utc_form.from, utc_form.to));
+    }
+
+    #[test]
+    fn a_zone_switch_leaves_blank_and_invalid_fields_as_typed() {
+        let plus2 = FixedOffset(2 * 3600);
+        assert_eq!(retext_time("", &Utc, &plus2), (String::new(), true));
+        assert_eq!(retext_time("  ", &Utc, &plus2), ("  ".to_string(), true));
+        assert_eq!(
+            retext_time("2024-13-01 00:00:00", &Utc, &plus2),
+            ("2024-13-01 00:00:00".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn a_zone_switch_into_a_repeated_hour_keeps_the_text_and_reports_it() {
+        // 2024-11-03 06:30:00Z is the second 01:30 in Eastern: no text names it there.
+        assert_eq!(
+            retext_time("2024-11-03 06:30:00", &Utc, &Eastern),
+            ("2024-11-03 06:30:00".to_string(), false)
+        );
+        // 05:30:00Z is the first 01:30, which parses back to itself.
+        assert_eq!(
+            retext_time("2024-11-03 05:30:00", &Utc, &Eastern),
+            ("2024-11-03 01:30:00".to_string(), true)
+        );
     }
 
     #[test]
