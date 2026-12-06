@@ -16,7 +16,7 @@ wait between two messages from a real worker, and the whole run, on `security_bi
 | 12 runs | 21.0 to 22.1 ms | 0.70 to 0.72 s |
 
 Small fixtures: 0.6 to 0.9 ms. Chosen limits (`host::HELLO_TIMEOUT`, `host::SILENCE_TIMEOUT`):
-**Hello 10 s, silence 60 s**, about 450 and 2,700 times the measured worst case. Both are fields
+**Hello 10 s, silence 60 s**; silence is about 2,700 times the measured worst case, and a Hello arrives within a millisecond of the start. Both are fields
 of `HostConfig`, so a test can shorten them.
 
 ## `group_counts` with high cardinality (8a F12)
