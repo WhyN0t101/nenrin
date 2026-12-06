@@ -586,3 +586,44 @@ fn a_temporary_name_that_is_taken_is_never_written_into() {
     assert_eq!(std::fs::read(&taken).expect("read"), b"someone else's file");
     assert!(!out.exists());
 }
+
+#[test]
+fn bidirectional_controls_are_stripped_from_csv_cells_only() {
+    // U+200E, U+200F, U+202A..U+202E and U+2066..U+2069 are removed; their neighbours stay.
+    for c in [
+        '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}',
+        '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ] {
+        assert_eq!(csv_cell(&format!("a{c}b")), "ab", "U+{:04X}", u32::from(c));
+    }
+    // The next code points on both sides of the ranges are not bidirectional controls.
+    for c in [
+        '\u{200D}', '\u{2010}', '\u{2029}', '\u{202F}', '\u{2065}', '\u{206A}',
+    ] {
+        assert_eq!(
+            csv_cell(&format!("a{c}b")),
+            format!("a{c}b"),
+            "U+{:04X}",
+            u32::from(c)
+        );
+    }
+    // A control in front of a formula start does not hide it.
+    assert_eq!(csv_cell("\u{202E}=1"), "'=1");
+    // JSONL keeps the raw value.
+    let store = {
+        let mut b = StoreBuilder::new();
+        b.push(&event(0, 0, TsStatus::Ok, 0, "x\u{202E}y"))
+            .expect("push");
+        b.build()
+    };
+    let (run, _) = export_to_temp(
+        &store,
+        &Filter::default(),
+        SortDir::Asc,
+        Format::Jsonl,
+        "b.jsonl",
+    );
+    let line: Value = serde_json::from_str(std::fs::read_to_string(&run.out).expect("read").trim())
+        .expect("json");
+    assert_eq!(line["message"], "x\u{202E}y");
+}

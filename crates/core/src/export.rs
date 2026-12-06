@@ -455,12 +455,18 @@ fn is_formula_start(c: char) -> bool {
     matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r')
 }
 
-/// One CSV cell: formula guard (ADR-018), control characters stripped except `\n`, RFC 4180
-/// quoting.
+/// Bidirectional controls (not `Cc`): they reorder how a cell reads in a spreadsheet, so a
+/// file name or a command can look like something else. CSV only; JSONL keeps them.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// One CSV cell: formula guard (ADR-018), control and bidirectional control characters
+/// stripped except `\n`, RFC 4180 quoting.
 pub fn csv_cell(raw: &str) -> String {
     let stripped: String = raw
         .chars()
-        .filter(|&c| c == '\n' || !c.is_control())
+        .filter(|&c| c == '\n' || !(c.is_control() || is_bidi_control(c)))
         .collect();
     // Both the raw and the stripped start count: "\u{1}=1+1" is a formula once the control
     // character is gone.
