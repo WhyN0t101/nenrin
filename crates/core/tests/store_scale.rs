@@ -211,6 +211,56 @@ fn r1b_scale() {
     );
 }
 
+/// Audit 8a F12: `group_counts` with 100,000 distinct users and computers, and rows in a
+/// shuffled time order.
+/// `cargo test -p nenrin-core --release --test store_scale r1_fix_cardinality -- --ignored --nocapture`
+#[test]
+#[ignore = "benchmark; run explicitly in release mode on an idle machine"]
+fn r1_fix_cardinality() {
+    let Some(path) = sample("security_big_sample.evtx") else {
+        return;
+    };
+    let (base, _) = ingest_to_vec(&path, IngestParams::default()).expect("ingest");
+    let rows = 5_000_000_usize;
+    for shuffled in [false, true] {
+        let mut builder = StoreBuilder::new();
+        let mut e = base[0].clone();
+        for i in 0..rows {
+            // 2_654_435_761 is odd and rows is not a multiple of it: `i * k mod rows` is a
+            // permutation of 0..rows when gcd(k, rows) = 1 (5,000,000 = 2^6 * 5^7).
+            let slot = if shuffled {
+                i * 2_654_435_761 % rows
+            } else {
+                i
+            };
+            e.ts.status = TsStatus::Ok;
+            e.ts.ts_utc_ns = 1_600_000_000_000_000_000 + slot as i64 * 1_000_000;
+            e.user = Some(format!("user{}", i % 100_000));
+            e.host = Some(format!("host{}", (i * 7) % 100_000));
+            e.provenance.source_ix = 0;
+            builder.push(&e).expect("push");
+        }
+        let store = builder.build();
+        let all = store.filter(&Filter::default());
+        let label = if shuffled { "shuffled" } else { "ordered" };
+        for key in [GroupKey::User, GroupKey::Computer] {
+            bench(
+                &format!("group_counts {key:?} 100k distinct, {label}"),
+                rows,
+                || store.group_counts(&all, key, 50).groups.len(),
+            );
+        }
+        bench(&format!("histogram 1024, {label}"), rows, || {
+            store.histogram(&all, 1024).counts.len()
+        });
+        println!(
+            "peak_rss_mib {label}: {:?} load_avg={}",
+            peak_rss_mib(),
+            load_avg()
+        );
+    }
+}
+
 fn load_avg() -> String {
     std::fs::read_to_string("/proc/loadavg")
         .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
