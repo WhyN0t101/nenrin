@@ -98,7 +98,12 @@ fn write(
         .paths
         .iter()
         .zip(&data.loaded.fingerprints)
-        .map(|(path, fingerprint)| ExportSource { path, fingerprint })
+        .zip(&data.loaded.reports)
+        .map(|((path, fingerprint), report)| ExportSource {
+            path,
+            fingerprint,
+            report,
+        })
         .collect();
     let request = ExportRequest {
         store: &data.loaded.store,
