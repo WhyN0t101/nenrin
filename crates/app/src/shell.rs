@@ -28,7 +28,6 @@ use gpui_kit::{
 use nenrin_core::{
     export::Format,
     filter::Filter,
-    group::GroupCounts,
     histogram::Histogram,
     load::{LoadError, Progress},
     pivot::Pivot,
@@ -38,7 +37,7 @@ use crate::{
     data::Dataset,
     exporter::{self, ExportHandle},
     filterbar::{FilterBar, FilterBarEvent},
-    groups::{self, Column},
+    groups::{self, Column, GroupRun},
     inspector::RawXml,
     loader::{self, Finished, LoadHandle},
     pivots,
@@ -118,9 +117,7 @@ pub struct Shell {
     histogram: Option<Arc<Histogram>>,
     /// Groups tab: the column, its counts for the shown result, and which count is current.
     pub(crate) group_column: Column,
-    pub(crate) group_counts: Option<GroupCounts>,
-    group_track: FilterTracker,
-    pub(crate) group_busy: bool,
+    pub(crate) group_run: GroupRun,
     /// A filter is running and has taken longer than [`SLOW_FILTER`].
     last_filter_ms: Option<f64>,
     pub(crate) inspector_open: bool,
@@ -166,9 +163,7 @@ impl Shell {
             context: ContextCache::default(),
             histogram: None,
             group_column: Column::Level,
-            group_counts: None,
-            group_track: FilterTracker::default(),
-            group_busy: false,
+            group_run: GroupRun::default(),
             last_filter_ms: None,
             inspector_open: true,
             tab: Tab::Fields,
@@ -270,8 +265,12 @@ impl Shell {
         self._subscriptions.push(follow);
         self.filter.reset();
         self.context.reset();
-        self.histogram = None;
-        self.group_counts = None;
+        self.group_run.reset();
+        // The first scan already made the strip's histogram with the default result.
+        self.histogram = data.first_histogram();
+        if let Some(histogram) = &self.histogram {
+            self.context.store(data.filter(), histogram.clone());
+        }
         self.last_filter_ms = None;
         self.selected = None;
         self.raw = RawXml::Idle;
@@ -285,8 +284,8 @@ impl Shell {
         self.dataset = Some(data);
         self.loaded_at = Some(Instant::now());
         self.issues_open = false;
-        // The strip needs its first histogram; the default result has none.
-        self.request_filter(false, window, cx);
+        self.update_strip(cx);
+        self.refresh_groups(window, cx);
     }
 
     /// Runs the filter now or after the typing debounce.
@@ -327,6 +326,13 @@ impl Shell {
         };
         self.filter_bar
             .update(cx, |bar, cx| bar.set_errors(Default::default(), cx));
+        // The shown result already answers this filter (the controls were reset to what is
+        // shown, as after a load): a scan would only build a second copy of it (audit 8a F1).
+        if strip::already_shown(data.filter(), &filter) {
+            self.filter.finish(generation);
+            cx.notify();
+            return;
+        }
         let started = Instant::now();
         let loaded = data.loaded.clone();
         let cancel = self.filter.cancel_flag();
@@ -359,9 +365,14 @@ impl Shell {
                 if !current {
                     return;
                 }
+                // The dataset in force now, not the one the scan started on: a zone toggle or a
+                // table sort made meanwhile must survive (audit 8a F4).
+                let Some(current) = shell.dataset.clone() else {
+                    return;
+                };
                 shell.last_filter_ms = Some(started.elapsed().as_secs_f64() * 1e3);
                 shell.histogram = Some(scanned.histogram);
-                shell.show_result(data.with_result(filter, scanned.result), cx);
+                shell.show_result(current.with_result(filter, scanned.result), cx);
                 shell.refresh_groups(window, cx);
             });
         })
@@ -372,21 +383,30 @@ impl Shell {
     fn show_result(&mut self, data: Dataset, cx: &mut Context<Self>) {
         let data = Arc::new(data);
         self.dataset = Some(data.clone());
-        self.strip.update(cx, |strip, cx| {
-            strip.set(
-                self.histogram.clone(),
-                data.filter().time_range,
-                data.zone(),
-                data.shown(),
-                cx,
-            );
-        });
+        self.update_strip(cx);
         if let Body::Table(timeline) = &self.body {
             timeline.update(cx, |timeline, cx| {
                 timeline.set_source(Source::Data(data), cx)
             });
         }
         cx.notify();
+    }
+
+    /// Gives the strip the histogram and the range of the dataset on screen.
+    fn update_strip(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = self.dataset.clone() else {
+            return;
+        };
+        let histogram = self.histogram.clone();
+        self.strip.update(cx, |strip, cx| {
+            strip.set(
+                histogram,
+                data.filter().time_range,
+                data.zone(),
+                data.shown(),
+                cx,
+            );
+        });
     }
 
     /// Switches between UTC and local time; stored instants do not change (ADR-027).
@@ -410,6 +430,10 @@ impl Shell {
                 let Some((from, to)) = strip::range_texts(*range, tz::provider(self.zone)) else {
                     return;
                 };
+                let ambiguous = strip::is_ambiguous(*range, tz::provider(self.zone));
+                self.strip.update(cx, |strip, cx| {
+                    strip.set_ambiguous(ambiguous.then(|| (from.clone(), to.clone())), cx)
+                });
                 (next.from, next.to) = (from, to);
             }
             StripEvent::Cleared => {
@@ -457,7 +481,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.group_column = column;
-        self.group_counts = None;
+        self.group_run.counts = None;
         self.refresh_groups(window, cx);
     }
 
@@ -467,8 +491,7 @@ impl Shell {
         let Some(data) = self.dataset.clone().filter(|_| self.tab == Tab::Groups) else {
             return;
         };
-        let generation = self.group_track.request();
-        self.group_busy = true;
+        let generation = self.group_run.request();
         let key = self.group_column.key();
         let work = cx.background_executor().spawn(async move {
             data.loaded
@@ -478,9 +501,7 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let counts = work.await;
             let _ = this.update(cx, |shell, cx| {
-                if shell.group_track.finish(generation) {
-                    shell.group_counts = Some(counts);
-                    shell.group_busy = false;
+                if shell.group_run.finish(generation, counts) {
                     cx.notify();
                 }
             });

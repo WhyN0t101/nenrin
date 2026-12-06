@@ -23,7 +23,7 @@ use crate::{
     shell::group_thousands,
     strip::{
         axis_labels, bar_height, brush_range, brush_words, bucket_at, columns, context_total,
-        instant_text, marker, unknown_time_line,
+        drag_survives, instant_text, marker, range_texts, unknown_time_line,
     },
     theme::{Palette, color},
     tz::{self, ZoneMode},
@@ -50,6 +50,9 @@ pub struct Strip {
     histogram: Option<Arc<Histogram>>,
     /// The time range of the filter in force.
     range: Option<(i64, i64)>,
+    /// The From and To texts of a brush that fell in a repeated hour: the filter reads them as
+    /// the earlier instants. The note shows while the range in force still has these texts.
+    ambiguous: Option<(String, String)>,
     zone: ZoneMode,
     /// Rows the filter shows, for the words under the strip.
     shown: usize,
@@ -68,6 +71,7 @@ impl Strip {
         Self {
             histogram: None,
             range: None,
+            ambiguous: None,
             zone: ZoneMode::Utc,
             shown: 0,
             drag: None,
@@ -86,11 +90,19 @@ impl Strip {
         shown: usize,
         cx: &mut Context<Self>,
     ) {
+        if !drag_survives(self.histogram.as_deref(), histogram.as_deref()) {
+            self.drag = None;
+        }
         self.histogram = histogram;
         self.range = range;
         self.zone = zone;
         self.shown = shown;
-        self.drag = None;
+        cx.notify();
+    }
+
+    /// Records the texts of a brush whose ends read back as another instant, or `None`.
+    pub fn set_ambiguous(&mut self, texts: Option<(String, String)>, cx: &mut Context<Self>) {
+        self.ambiguous = texts;
         cx.notify();
     }
 
@@ -167,7 +179,9 @@ impl Strip {
                 group_thousands(count as usize)
             ));
         }
-        brush_words(self.range?, zone, self.shown, context_total(histogram))
+        let range = self.range?;
+        let ambiguous = self.ambiguous.is_some() && self.ambiguous == range_texts(range, zone);
+        brush_words(range, zone, self.shown, context_total(histogram), ambiguous)
     }
 }
 
@@ -192,6 +206,15 @@ impl Render for Strip {
                         .text_color(muted)
                         .child("No events to chart."),
                 )
+                .when(brushed, |this| {
+                    this.child(
+                        Button::new("strip-clear-empty")
+                            .ghost()
+                            .xsmall()
+                            .label("Clear range")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StripEvent::Cleared))),
+                    )
+                })
                 .when_some(unknown, |this, line| {
                     this.child(
                         div()

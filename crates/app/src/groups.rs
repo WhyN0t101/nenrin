@@ -1,15 +1,50 @@
 //! The Groups tab as plain data (design 5.6): the columns, the labels, and how a click edits
 //! the filter form. The view is in `pane.rs`; the counting is core `group_counts`.
 
-use nenrin_core::group::GroupKey;
+use nenrin_core::group::{GroupCounts, GroupKey};
 
 use crate::{
     form::{FilterForm, level_word, parse_event_ids},
     shell::group_thousands,
+    tracker::FilterTracker,
 };
 
 /// Groups listed before the rest go to "Other".
 pub const LIMIT: usize = 50;
+
+/// The Groups tab's counts and which count request is current. A count that was started for
+/// an earlier dataset or result is dropped when it arrives (audit 8a F3).
+#[derive(Debug, Default)]
+pub struct GroupRun {
+    pub counts: Option<GroupCounts>,
+    pub busy: bool,
+    track: FilterTracker,
+}
+
+impl GroupRun {
+    /// A new count starts; every earlier one is stale from now on.
+    pub fn request(&mut self) -> u64 {
+        self.busy = true;
+        self.track.request()
+    }
+
+    /// The count of `generation` finished; false when it is stale and must be dropped.
+    pub fn finish(&mut self, generation: u64, counts: GroupCounts) -> bool {
+        if !self.track.finish(generation) {
+            return false;
+        }
+        self.counts = Some(counts);
+        self.busy = false;
+        true
+    }
+
+    /// A new dataset: no count of the old one may show or arrive.
+    pub fn reset(&mut self) {
+        self.track.reset();
+        self.counts = None;
+        self.busy = false;
+    }
+}
 
 /// A column the tab can group by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +192,36 @@ pub fn without_value_line(count: u64) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    fn none() -> GroupCounts {
+        GroupCounts {
+            groups: Vec::new(),
+            other: 0,
+            without_value: 0,
+        }
+    }
+
+    #[test]
+    fn a_count_started_before_a_new_dataset_is_dropped_when_it_arrives() {
+        // Audit 8a F3: dataset A's count finished after B opened and showed A's numbers.
+        let mut run = GroupRun::default();
+        let old = run.request();
+        run.reset();
+        assert!(!run.finish(old, none()));
+        assert!(run.counts.is_none());
+        assert!(!run.busy, "nothing is counting for the new dataset yet");
+    }
+
+    #[test]
+    fn the_newest_count_is_kept_and_ends_the_busy_state() {
+        let mut run = GroupRun::default();
+        let first = run.request();
+        let second = run.request();
+        assert!(!run.finish(first, none()));
+        assert!(run.busy);
+        assert!(run.finish(second, none()));
+        assert!(run.counts.is_some() && !run.busy);
+    }
+
     use super::*;
 
     #[test]

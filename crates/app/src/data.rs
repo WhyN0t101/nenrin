@@ -11,6 +11,7 @@ use std::{
 
 use nenrin_core::{
     filter::{Filter, FilterResult, SortDir},
+    histogram::Histogram,
     load::Loaded,
     model::{Severity, SourceStatus},
     store::RowView,
@@ -19,6 +20,7 @@ use nenrin_core::{
 
 use crate::{
     rows::{Row, format_utc},
+    strip,
     tz::{self, OffsetProvider, ZoneMode},
 };
 
@@ -42,6 +44,9 @@ pub struct Dataset {
     /// True for newest first. The table owns the order and writes it here when it flips, so
     /// the dataset stays shared and the view can be reproduced from it alone.
     descending: AtomicBool,
+    /// The strip's histogram when the first scan made it together with `result`; the shell
+    /// takes it so a load needs no second scan (audit 8a F1).
+    first_histogram: Option<Arc<Histogram>>,
 }
 
 impl std::fmt::Debug for Dataset {
@@ -54,17 +59,35 @@ impl std::fmt::Debug for Dataset {
 }
 
 impl Dataset {
-    /// Builds the default (unfiltered) result and keeps the paths for the title bar.
-    pub fn new(loaded: Loaded, paths: Vec<PathBuf>) -> Self {
-        let result = Arc::new(loaded.store.filter(&Filter::default()));
+    /// The default (unfiltered) result over `loaded`, with the paths for the title bar.
+    pub fn new(loaded: Loaded, paths: Vec<PathBuf>, result: FilterResult) -> Self {
         Self {
             loaded: Arc::new(loaded),
             paths,
-            result,
+            result: Arc::new(result),
             filter: Filter::default(),
             zone: ZoneMode::Utc,
             descending: AtomicBool::new(false),
+            first_histogram: None,
         }
+    }
+
+    /// The first view of a store: the default result and the strip histogram from one scan,
+    /// so nothing scans again after the load and only one result is alive. `None` when
+    /// `cancel` was set.
+    pub fn first(loaded: Loaded, paths: Vec<PathBuf>, cancel: &AtomicBool) -> Option<Self> {
+        let (result, histogram) =
+            loaded
+                .store
+                .filter_with_histogram(&Filter::default(), strip::BUCKETS, cancel)?;
+        let mut data = Self::new(loaded, paths, result);
+        data.first_histogram = Some(Arc::new(histogram));
+        Some(data)
+    }
+
+    /// The histogram of the first scan, if this dataset came from [`Dataset::first`].
+    pub fn first_histogram(&self) -> Option<Arc<Histogram>> {
+        self.first_histogram.clone()
     }
 
     /// The same store under another filter and the result it produced.
@@ -76,6 +99,7 @@ impl Dataset {
             filter,
             zone: self.zone,
             descending: AtomicBool::new(self.descending.load(Ordering::Relaxed)),
+            first_histogram: None,
         }
     }
 
@@ -113,6 +137,7 @@ impl Dataset {
             filter: self.filter.clone(),
             zone,
             descending: AtomicBool::new(self.descending.load(Ordering::Relaxed)),
+            first_histogram: self.first_histogram.clone(),
         }
     }
 
@@ -261,7 +286,8 @@ pub fn test_dataset_at_level(rows: &[(i64, nenrin_core::time::TsStatus)], level:
         fingerprints: Vec::new(),
         issues: Vec::new(),
     };
-    Dataset::new(loaded, Vec::new())
+    let result = loaded.store.filter(&Filter::default());
+    Dataset::new(loaded, Vec::new(), result)
 }
 
 #[cfg(test)]
@@ -297,6 +323,24 @@ mod tests {
             data.sort(),
             SortDir::Asc,
             "the older dataset is not touched"
+        );
+    }
+
+    #[test]
+    fn a_result_applied_to_the_dataset_in_force_keeps_its_zone_and_order() {
+        // Audit 8a F4: the shell applies a finished scan to the dataset on screen now, so a
+        // zone toggle made during the scan is not undone.
+        let start = test_dataset(&[(100, TsStatus::Ok)]);
+        let on_screen = start.with_zone(ZoneMode::Local);
+        on_screen.set_sort(SortDir::Desc);
+        let filter = Filter {
+            event_codes: vec![4624],
+            ..Filter::default()
+        };
+        let shown = on_screen.with_result(filter.clone(), on_screen.loaded.store.filter(&filter));
+        assert_eq!(
+            (shown.zone(), shown.sort()),
+            (ZoneMode::Local, SortDir::Desc)
         );
     }
 

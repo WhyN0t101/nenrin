@@ -68,6 +68,12 @@ pub fn plan(cache: &ContextCache, filter: &Filter) -> Scan {
     cache.lookup(filter).map_or(Scan::Full, Scan::Narrow)
 }
 
+/// True when the result on screen was made by exactly `filter`, so a scan would only build a
+/// second copy of it (audit 8a F1: the controls reset after a load ask for the default).
+pub fn already_shown(shown: &Filter, filter: &Filter) -> bool {
+    shown == filter
+}
+
 /// What a scan produced.
 pub struct Scanned {
     pub result: FilterResult,
@@ -154,6 +160,25 @@ fn wall_text(wall_ns: i64) -> Option<String> {
 /// back, except in the repeated hour of a clock change, where the earlier reading wins.
 pub fn instant_text(ns: i64, zone: &dyn OffsetProvider) -> Option<String> {
     wall_text(tz::to_wall_ns(ns, zone))
+}
+
+/// True when the From or To text of `range` reads back, in `zone`, as another instant: the
+/// repeated hour of a clock change, where a text field cannot name the second reading (F5).
+pub fn is_ambiguous(range: (i64, i64), zone: &dyn OffsetProvider) -> bool {
+    [range.0, range.1].into_iter().any(|ns| {
+        instant_text(ns, zone).and_then(|text| tz::parse_in_zone(&text, zone)) != Some(ns)
+    })
+}
+
+/// Whether a drag in progress still points at the same buckets after a new histogram arrives:
+/// the same span and bucket count, which is what a brush-only change leaves (F11).
+pub fn drag_survives(old: Option<&Histogram>, new: Option<&Histogram>) -> bool {
+    match (old, new) {
+        (Some(a), Some(b)) => {
+            (a.start_ns, a.end_ns, a.counts.len()) == (b.start_ns, b.end_ns, b.counts.len())
+        }
+        _ => false,
+    }
 }
 
 /// The From and To texts for an inclusive range.
@@ -256,6 +281,7 @@ pub fn brush_words(
     zone: &dyn OffsetProvider,
     shown: usize,
     context: u64,
+    ambiguous: bool,
 ) -> Option<String> {
     // A range typed with one end open reads "start" or "end", not the limit of the i64 range.
     let end = |ns: i64, open: i64, word: &str| {
@@ -269,11 +295,15 @@ pub fn brush_words(
         end(range.0, i64::MIN, "start")?,
         end(range.1, i64::MAX, "end")?,
     );
-    Some(format!(
+    let mut words = format!(
         "From {from} to {to} \u{b7} {} of {} events",
         group_thousands(shown),
         group_thousands(context as usize)
-    ))
+    );
+    if ambiguous {
+        words.push_str(" \u{b7} repeated hour: read as the earlier time, use UTC for the later");
+    }
+    Some(words)
 }
 
 #[cfg(test)]
@@ -407,6 +437,68 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_equal_to_the_one_on_screen_needs_no_scan_and_any_other_does() {
+        let shown = Filter {
+            event_codes: vec![4624],
+            ..Filter::default()
+        };
+        assert!(already_shown(&shown, &shown.clone()));
+        assert!(already_shown(&Filter::default(), &Filter::default()));
+        let brushed = Filter {
+            time_range: Some((0, 5)),
+            ..shown.clone()
+        };
+        assert!(!already_shown(&shown, &brushed), "a brush still narrows");
+        assert!(!already_shown(&shown, &Filter::default()));
+    }
+
+    #[test]
+    fn the_marker_includes_the_last_nanosecond_of_the_brush() {
+        // Audit 8a F6: a span of 4 ns, so a missing +1 ns on the end shows as 0.25 less.
+        let h = hist(0, 3, vec![1; 4], 0);
+        assert_eq!(marker(&h, (1, 2)), Some((0.25, 0.75)));
+        assert_eq!(marker(&h, (0, 0)), Some((0.0, 0.25)));
+        assert_eq!(marker(&h, (3, 3)), Some((0.75, 1.0)));
+    }
+
+    #[test]
+    fn only_a_brush_in_the_repeated_hour_is_ambiguous_in_local_time() {
+        // F5: 2024-11-03 06:30 UTC is the second 01:30 in Eastern, 05:30 UTC the first.
+        let first = 1_730_611_800 * SEC;
+        let second = 1_730_615_400 * SEC;
+        assert!(is_ambiguous((second, second + SEC), &Eastern));
+        assert!(is_ambiguous((first - SEC, second), &Eastern));
+        assert!(
+            !is_ambiguous((first, first + SEC), &Eastern),
+            "the earlier reading is what the text means"
+        );
+        assert!(!is_ambiguous((second, second), &Utc));
+        let noon = 1_730_646_000 * SEC;
+        assert!(!is_ambiguous((noon, noon + SEC), &Eastern));
+    }
+
+    #[test]
+    fn the_words_warn_about_a_repeated_hour_only_when_asked() {
+        let at = 1_730_615_400 * SEC;
+        let plain = brush_words((at, at), &Eastern, 1, 2, false).expect("words");
+        let warned = brush_words((at, at), &Eastern, 1, 2, true).expect("words");
+        assert!(!plain.contains("repeated hour"));
+        assert!(warned.starts_with(&plain));
+        assert!(warned.ends_with("repeated hour: read as the earlier time, use UTC for the later"));
+    }
+
+    #[test]
+    fn a_drag_survives_a_result_with_the_same_buckets_and_not_another_span() {
+        // F11: a result that lands mid-drag must not cancel the drag, unless its buckets moved.
+        let a = hist(0, 39, vec![1; 4], 0);
+        assert!(drag_survives(Some(&a), Some(&hist(0, 39, vec![5; 4], 3))));
+        assert!(!drag_survives(Some(&a), Some(&hist(0, 79, vec![1; 4], 0))));
+        assert!(!drag_survives(Some(&a), Some(&hist(0, 39, vec![1; 8], 0))));
+        assert!(!drag_survives(None, Some(&a)));
+        assert!(!drag_survives(Some(&a), None));
+    }
+
+    #[test]
     fn axis_labels_carry_the_date_first_and_where_it_changes() {
         // 2024-03-10 22:00 UTC for 4 hours: labels at 22:00, 23:00, 00:00, 01:00.
         let start = 1_710_108_000 * SEC;
@@ -438,7 +530,7 @@ mod tests {
     fn the_brush_words_name_the_range_and_both_counts() {
         let range = (1_710_052_200 * SEC, 1_710_055_800 * SEC);
         assert_eq!(
-            brush_words(range, &Utc, 18_402, 142_003).as_deref(),
+            brush_words(range, &Utc, 18_402, 142_003, false).as_deref(),
             Some("From 2024-03-10 06:30:00 to 2024-03-10 07:30:00 \u{b7} 18,402 of 142,003 events")
         );
     }
@@ -447,11 +539,11 @@ mod tests {
     fn an_open_ended_range_is_worded_as_start_or_end() {
         let at = 1_710_052_200 * SEC;
         assert_eq!(
-            brush_words((i64::MIN, at), &Utc, 5, 9).as_deref(),
+            brush_words((i64::MIN, at), &Utc, 5, 9, false).as_deref(),
             Some("From start to 2024-03-10 06:30:00 \u{b7} 5 of 9 events")
         );
         assert_eq!(
-            brush_words((at, i64::MAX), &Utc, 5, 9).as_deref(),
+            brush_words((at, i64::MAX), &Utc, 5, 9, false).as_deref(),
             Some("From 2024-03-10 06:30:00 to end \u{b7} 5 of 9 events")
         );
     }
