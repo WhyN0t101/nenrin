@@ -207,3 +207,17 @@ fn a_descendant_that_holds_the_pipe_open_cannot_keep_the_host_waiting() {
         Some(&1)
     );
 }
+
+#[test]
+fn an_abort_is_a_memory_limit_whose_detail_says_it_is_inferred() {
+    let dir = scratch("abort");
+    // SIGABRT is what a failed allocation under the cap does to the Rust worker.
+    let worker = script(&dir, &stream(&[hello(PARSER_VERSION)]), "kill -ABRT $$");
+    let report = parse_within(config(worker), input(&dir), Duration::from_secs(10));
+    assert_eq!(
+        report.issue_counts.get(&IssueCode::WorkerMemoryLimit),
+        Some(&1)
+    );
+    assert!(report.issues[0].message.contains("probably"));
+    assert!(report.issues[0].message.contains("signal 6"));
+}

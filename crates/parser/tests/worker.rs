@@ -242,25 +242,27 @@ fn a_worker_that_writes_garbage_is_a_protocol_error() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_worker_over_its_memory_cap_is_reported_as_a_memory_limit() {
-    // Measured (benchmarks/r1-core.md): this file needs a little over 4 MiB of heap in the
-    // worker, so a 4 MiB cap stops it, late in the parse.
+    // Measured with this file (benchmarks/r1-fix-core.md): at 2 MiB the worker panics before
+    // reading (exit 101), at 3 MiB an allocation aborts it, at 4 MiB it parses everything and
+    // fails late, from 5 MiB it succeeds. 3 MiB is the middle of the only window that gives
+    // the abort. The classification itself is also tested with a scripted abort
+    // (`tests/fake_worker.rs`), which does not depend on the allocator.
     let Some(path) = sample(BIG) else {
         return;
     };
     let cfg = HostConfig {
-        memory_limit: 4 << 20,
+        memory_limit: 3 << 20,
         ..config()
     };
     let (events, report) = via_worker(&path, &cfg);
-    assert!(
-        !events.is_empty(),
-        "the worker got part-way before the cap stopped it"
-    );
+    // How far it got before the cap stopped it is not the point and varies.
+    let _ = events;
     assert_eq!(report.status, SourceStatus::Partial);
     assert_eq!(
         report.issue_counts.get(&IssueCode::WorkerMemoryLimit),
         Some(&1)
     );
+    assert!(report.issues[0].message.contains("probably"));
 }
 
 #[test]

@@ -272,7 +272,7 @@ fn classify_exit(status: Option<ExitStatus>) -> WorkerFailure {
         if status.signal() == Some(6) {
             return WorkerFailure::new(
                 IssueCode::WorkerMemoryLimit,
-                "the process aborted (signal 6), the way it does when an allocation fails",
+                "the process aborted (signal 6); probably an allocation failed at its memory limit, but any other abort looks the same",
             );
         }
     }
