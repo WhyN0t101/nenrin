@@ -358,6 +358,7 @@ fn worker_exits_when_stdin_closes_even_if_it_is_blocked_writing() {
     use std::process::{Command, Stdio};
     let Some(big) = sample(BIG) else { return };
     let mut worker = Command::new(env!("CARGO_BIN_EXE_nenrin-parser"))
+        .arg("--memory-limit=2147483648")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -382,4 +383,23 @@ fn worker_exits_when_stdin_closes_even_if_it_is_blocked_writing() {
         worker.try_wait().expect("wait").is_some()
     });
     drop(worker.stdout.take());
+}
+
+#[test]
+fn a_worker_without_a_usable_memory_cap_refuses_to_run() {
+    use std::process::{Command, Stdio};
+    for args in [
+        &[][..],
+        &["--memory-limit=lots"][..],
+        &["--memory-limit="][..],
+    ] {
+        let status = Command::new(env!("CARGO_BIN_EXE_nenrin-parser"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()
+            .expect("spawn worker");
+        // 3 is the "memory cap cannot be applied" exit status.
+        assert_eq!(status.code(), Some(3), "{args:?}");
+    }
 }

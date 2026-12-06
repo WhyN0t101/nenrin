@@ -13,6 +13,14 @@ use nenrin_core::host::{HostConfig, parse_source};
 use nenrin_core::ipc::{Response, write_header, write_response};
 use nenrin_core::model::{IssueCode, PARSER_VERSION, SourceReport, SourceStatus};
 
+/// Tests run one at a time: a script written while another thread is between `fork` and
+/// `exec` can be refused with "text file busy", which would look like a missing worker.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// A scratch folder per test, under Cargo's per-target temp folder.
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fake-{name}"));
@@ -105,6 +113,7 @@ fn config(worker: PathBuf) -> HostConfig {
 
 #[test]
 fn a_worker_that_breaks_protocol_and_then_floods_cannot_wedge_the_host() {
+    let _serial = serial();
     let dir = scratch("flood");
     // Hello, one frame that is not allowed while parsing, then far more frames than the
     // host's channel holds (64 slots), so its reader thread blocks on a full channel.
@@ -121,6 +130,7 @@ fn a_worker_that_breaks_protocol_and_then_floods_cannot_wedge_the_host() {
 
 #[test]
 fn a_hello_with_another_parser_version_is_a_protocol_error() {
+    let _serial = serial();
     let dir = scratch("version");
     let worker = script(&dir, &stream(&[hello(PARSER_VERSION + 1)]), "exec sleep 60");
     let report = parse_within(config(worker), input(&dir), Duration::from_secs(10));
@@ -136,6 +146,7 @@ const SHORT: Duration = Duration::from_millis(400);
 
 #[test]
 fn a_worker_that_never_says_hello_is_timed_out() {
+    let _serial = serial();
     let dir = scratch("no-hello");
     let worker = script(&dir, &[], "exec sleep 60");
     let cfg = HostConfig {
@@ -152,6 +163,7 @@ fn a_worker_that_never_says_hello_is_timed_out() {
 
 #[test]
 fn a_worker_that_goes_silent_after_hello_is_timed_out() {
+    let _serial = serial();
     let dir = scratch("silent");
     let worker = script(&dir, &stream(&[hello(PARSER_VERSION)]), "exec sleep 60");
     let cfg = HostConfig {
@@ -167,8 +179,9 @@ fn a_worker_that_goes_silent_after_hello_is_timed_out() {
 
 #[test]
 fn the_silence_limit_counts_from_the_last_message_not_from_the_start() {
+    let _serial = serial();
     let dir = scratch("slow-but-alive");
-    // Hello, then a progress frame every 0.25 s for 1 s (longer than the 0.4 s limit in
+    // Hello, then a progress frame every 0.5 s for 2 s (longer than the 1.2 s limit in
     // total), then a protocol violation that ends the run at once.
     let mut parts = vec![stream(&[hello(PARSER_VERSION)])];
     parts.extend((0..4).map(|_| {
@@ -179,9 +192,9 @@ fn the_silence_limit_counts_from_the_last_message_not_from_the_start() {
     let mut bad = Vec::new();
     write_response(&mut bad, &Response::RawXmlOk(String::new())).expect("frame");
     parts.push(bad);
-    let worker = script_parts(&dir, &parts, "0.25");
+    let worker = script_parts(&dir, &parts, "0.5");
     let cfg = HostConfig {
-        silence_timeout: SHORT,
+        silence_timeout: Duration::from_millis(1200),
         ..config(worker)
     };
     let report = parse_within(cfg, input(&dir), Duration::from_secs(10));
@@ -193,6 +206,7 @@ fn the_silence_limit_counts_from_the_last_message_not_from_the_start() {
 
 #[test]
 fn a_descendant_that_holds_the_pipe_open_cannot_keep_the_host_waiting() {
+    let _serial = serial();
     let dir = scratch("grandchild");
     // `sleep` is a child of the script, not the script itself: killing the worker leaves it
     // holding the worker's stdout for 20 s.
@@ -210,6 +224,7 @@ fn a_descendant_that_holds_the_pipe_open_cannot_keep_the_host_waiting() {
 
 #[test]
 fn an_abort_is_a_memory_limit_whose_detail_says_it_is_inferred() {
+    let _serial = serial();
     let dir = scratch("abort");
     // SIGABRT is what a failed allocation under the cap does to the Rust worker.
     let worker = script(&dir, &stream(&[hello(PARSER_VERSION)]), "kill -ABRT $$");

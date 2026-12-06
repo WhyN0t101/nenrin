@@ -26,9 +26,11 @@ const EXIT_PROTOCOL: u8 = 2;
 const EXIT_LIMIT: u8 = 3;
 
 fn main() -> ExitCode {
-    if let Some(bytes) = memory_limit_arg()
-        && limits::apply_self(bytes).is_err()
-    {
+    // The host always passes the cap; a worker that cannot tell what it is would run uncapped.
+    let Some(bytes) = memory_limit_arg(std::env::args()) else {
+        return ExitCode::from(EXIT_LIMIT);
+    };
+    if limits::apply_self(bytes).is_err() {
         return ExitCode::from(EXIT_LIMIT);
     }
     match serve(io::stdin(), io::stdout().lock()) {
@@ -37,8 +39,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn memory_limit_arg() -> Option<u64> {
-    std::env::args()
+fn memory_limit_arg(args: impl Iterator<Item = String>) -> Option<u64> {
+    args.into_iter()
         .find_map(|a| a.strip_prefix("--memory-limit=").map(str::to_owned))
         .and_then(|v| v.parse().ok())
 }
@@ -157,4 +159,28 @@ fn parse(
         Err(e) => Response::SourceFailed(e),
     };
     write_response(&mut **out.borrow_mut(), &response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::memory_limit_arg;
+
+    fn args(list: &[&str]) -> impl Iterator<Item = String> {
+        list.iter()
+            .map(|a| (*a).to_owned())
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    #[test]
+    fn the_cap_is_read_only_from_a_well_formed_argument() {
+        assert_eq!(
+            memory_limit_arg(args(&["nenrin-parser", "--memory-limit=2097152"])),
+            Some(2_097_152)
+        );
+        assert_eq!(memory_limit_arg(args(&["nenrin-parser"])), None);
+        assert_eq!(memory_limit_arg(args(&["x", "--memory-limit="])), None);
+        assert_eq!(memory_limit_arg(args(&["x", "--memory-limit=2GiB"])), None);
+        assert_eq!(memory_limit_arg(args(&["x", "--memory-limit=-1"])), None);
+    }
 }

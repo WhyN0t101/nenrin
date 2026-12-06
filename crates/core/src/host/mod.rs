@@ -318,9 +318,9 @@ fn run(
         Ok(w) => w,
         Err(f) => return RunEnd::Failed(f),
     };
-    if let Err(e) = worker.send(req) {
-        return RunEnd::Failed(worker.diagnose(Some(e)));
-    }
+    // A write error means the worker is already gone, and what it printed before that is
+    // still in the pipe: the read loop below turns it into the failure, as for a cancel.
+    let _ = worker.send(req);
     let mut said_hello = false;
     let mut cancel_sent: Option<Instant> = None;
     let mut last_heard = Instant::now();
