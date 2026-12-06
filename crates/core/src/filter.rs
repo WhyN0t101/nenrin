@@ -15,6 +15,8 @@ use rayon::prelude::*;
 
 use crate::store::{ABSENT, Interner, Store};
 
+/// The constraints a row must satisfy; built by the filter form or a pivot, taken by every scan
+/// and recorded in the export manifest.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Filter {
     /// Inclusive `(from, to)` in ns UTC. Rows whose status is `Unknown` or `OutOfRange` never match a range.

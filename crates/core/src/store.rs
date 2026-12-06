@@ -71,6 +71,7 @@ impl Interner {
         Ok(id)
     }
 
+    /// Id of `s` when it was interned, otherwise `None`.
     pub fn get(&self, s: &str) -> Option<u32> {
         self.ids.get(s).copied()
     }
@@ -209,6 +210,7 @@ macro_rules! col {
 }
 
 impl<'a> RowView<'a> {
+    /// Row id this view was made from.
     pub fn id(&self) -> u32 {
         self.id
     }

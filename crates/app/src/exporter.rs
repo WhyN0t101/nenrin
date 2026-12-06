@@ -41,6 +41,7 @@ pub struct ExportHandle {
 }
 
 impl ExportHandle {
+    /// Asks the export thread to stop; whatever it wrote so far is removed.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -50,6 +51,7 @@ impl ExportHandle {
         (self.written.load(Ordering::Relaxed), self.total)
     }
 
+    /// `Some` once the export thread answered, `None` while it still writes.
     pub fn try_finish(&self) -> Option<Done> {
         match self.result.try_recv() {
             Ok(Ok(outcome)) => Some(Done::Written(outcome)),
@@ -135,6 +137,7 @@ pub fn suggested_name(data: &Dataset, format: Format) -> String {
     format!("{stem}-export.{}", extension(format))
 }
 
+/// File extension of `format`, for the name the save prompt starts with.
 pub fn extension(format: Format) -> &'static str {
     match format {
         Format::Csv => "csv",

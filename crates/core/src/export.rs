@@ -45,6 +45,7 @@ pub const COLUMNS: [&str; 12] = [
     "record_id",
 ];
 
+/// Output format of an export; the analyst picks it, the manifest records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Csv,
@@ -84,6 +85,7 @@ pub struct ExportOutcome {
     pub manifest: PathBuf,
 }
 
+/// Why an export did not finish; a failed or cancelled run leaves no new output or manifest.
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
     #[error("the output path is the evidence file {}", .0.display())]

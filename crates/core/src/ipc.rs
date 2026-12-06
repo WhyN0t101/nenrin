@@ -943,14 +943,17 @@ impl Response {
     }
 }
 
+/// Writes one request as a length-prefixed frame.
 pub fn write_request(w: &mut impl Write, req: &Request) -> Result<(), IpcError> {
     write_frame(w, &req.encode())
 }
 
+/// Reads and decodes one request frame; `Eof` when the peer closed the stream between frames.
 pub fn read_request(r: &mut impl Read) -> Result<Request, IpcError> {
     Request::decode(&read_frame(r)?)
 }
 
+/// Writes one response as a length-prefixed frame.
 pub fn write_response(w: &mut impl Write, res: &Response) -> Result<(), IpcError> {
     write_frame(w, &res.encode())
 }
@@ -960,6 +963,7 @@ pub fn write_event(w: &mut impl Write, ev: &Event) -> Result<(), IpcError> {
     write_frame(w, &event_body(ev))
 }
 
+/// Reads and decodes one response frame; `Eof` when the peer closed the stream between frames.
 pub fn read_response(r: &mut impl Read) -> Result<Response, IpcError> {
     Response::decode(&read_frame(r)?)
 }
