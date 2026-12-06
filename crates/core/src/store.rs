@@ -419,15 +419,19 @@ impl StoreBuilder {
         let s = &mut self.store;
         // Sorts row ids in place, reading the keys from the columns: a separate key vector
         // would add 16 bytes per row to the load peak. Unknown and out-of-range rows sort
-        // after every known one, ties by row id.
+        // after every known one, in row order.
         let key = |row: &u32| {
             let i = *row as usize;
             let known = s.ts_status.get(i).is_some_and(|st| st.has_instant());
-            (
-                !known,
-                s.ts_utc_ns.get(i).copied().unwrap_or(i64::MIN),
-                *row,
-            )
+            // The stored value of a row without an instant is a sentinel that may differ
+            // between rows; it must not order them, `FilterResult` and `position_of` expect
+            // row order.
+            let ts = if known {
+                s.ts_utc_ns.get(i).copied().unwrap_or(i64::MIN)
+            } else {
+                0
+            };
+            (!known, ts, *row)
         };
         let mut order: Vec<u32> = (0..s.ts_utc_ns.len() as u32).collect();
         order.sort_unstable_by_key(key);
@@ -521,6 +525,23 @@ mod tests {
         let s = b.build();
         assert_eq!(s.order(), &[2, 3, 0, 5, 1, 4]);
         assert_eq!(s.known, 4);
+    }
+
+    #[test]
+    fn rows_without_an_instant_stay_in_row_order_whatever_their_stored_value() {
+        let mut b = StoreBuilder::new();
+        b.push(&event(i64::MAX, TsStatus::OutOfRange, 0))
+            .expect("push");
+        b.push(&event(i64::MIN, TsStatus::Unknown, 1))
+            .expect("push");
+        b.push(&event(5, TsStatus::Ok, 2)).expect("push");
+        b.push(&event(i64::MAX, TsStatus::Unknown, 3))
+            .expect("push");
+        b.push(&event(i64::MIN, TsStatus::OutOfRange, 4))
+            .expect("push");
+        let s = b.build();
+        assert_eq!(s.order(), &[2, 0, 1, 3, 4]);
+        assert_eq!(s.known, 1);
     }
 
     #[test]
