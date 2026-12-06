@@ -411,6 +411,8 @@ formula when opened in Excel — a real attack path from evidence to analyst.
 **Decision.** Prefix such cells with `'` on export; strip control characters;
 emit UTF-8 with `\n`; include a manifest. JSONL export is unaffected.
 
+**Amendment (2026-12-06).** CSV cells also lose the bidirectional controls U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069 (they reorder how a cell reads); JSONL keeps the raw value.
+
 **Consequences.** Exported CSV is safe but not byte-identical to the source cell;
 the manifest and JSONL preserve the raw value.
 
@@ -694,6 +696,8 @@ forbid use.
 **Context.** The first heuristic took `TargetUserName`, then `SubjectUserName`. For group-membership events (4728, 4732, 4756) `TargetUserName` is the group, so a filter `user = Administrators` would match membership changes, not logons (audit 1; golden snapshot provisional).
 
 **Decision (owner, 2026-12-01).** `user` is the account that performed the action (the Subject), except for logon events (4624, 4625, 4634, 4647, 4648) where it is the account that logs on (the Target). For group changes the added member is shown in the message, not in `user`. The mapping is per event id, kept in one table in the core, with a test for each listed id derived from the Windows event definitions; ids not in the table fall back to the previous heuristic.
+
+**Amendment (2026-12-06).** The distribution (security-disabled) group events 4744 to 4753 and 4760 to 4764 name the requester in `Subject*` and the group in `Target*`; `user` is the Subject, like 4727 to 4759. Source: Microsoft Learn, Audit Distribution Group Management and Audit Security Group Management.
 
 **Consequences.** The `user` filter (slice U3) matches who acted. Examiners see the group member in the message. The mapping needs maintenance as sources and event ids grow.
 

@@ -199,3 +199,39 @@ Closed by M2c: audit 5 items 3 and 11a; T1, T5, T13, T16; F11 (audit 3) and audi
 
 Window runs of M2c (`benchmarks/m2c-window.md`): three defects found and fixed (`0dfc87a`, `cb55df2`, `3efb396`); F1 and F8 verified in the window. New minor items for the next round: Provenance size line shows "(0 MB)" for small files; the locator label "record N" can be mistaken for `<EventRecordID>`; "Verify hash" on a missing file drops the expected path, size and SHA-256 from the pane. The P1 bench numbers (`benchmarks/p1-window.md`) for load and frames were taken with the synthetic-table bench and are not valid for real data; the corrected 1M load is 8.05 s and 62k is 0.60 s.
 
+
+## Audit 8: R1 and R1b (`fec8015`, two auditors, no proven blocker)
+
+Reports: `docs/audits/audit-8a-r1b.md` (histogram, brush, pivots, groups) and `docs/audits/audit-8b-r1.md` (worker, export, carry-over, release). Fix round: briefs `docs/briefs/r1-fix-brief.md`; reports `docs/reports/r1-fix-core.md`, `r1-fix-app.md`, `r1-fix-release.md`. Statuses below are from those reports and the merge on `integrate/r1`; none is verified in a window or on Windows yet.
+
+| Finding | Severity | Status |
+|---|---|---|
+| 8a F1 second full scan after load (+19 MiB) | conditional blocker | fixed (`Dataset::first`, one scan); 5M sum 1,412 MiB, three release readings |
+| 8a F2 Clear and Clear all did not refilter | major | fixed (one replace path); window check pending |
+| 8a F3 stale group count after reopen; F4 zone toggle during a scan | minor | fixed |
+| 8a F5 repeated clock-change hour | minor | brush: limit stated in words; time pivot: to be disabled in a repeated local hour (owner decision 2026-12-06), follow-up open |
+| 8a F6 brush end test gap; F11 strip edge cases | minor | fixed |
+| 8a F7 R1b promotion not recorded; F8 dead_code allows | minor | fixed (`5e18a07`) |
+| 8a F9 `filter_with_histogram` +21 ms with a time range | note | accepted: the app caches the context scan, so brushing never rescans |
+| 8a F10 order of rows without an instant | note | fixed (core fix round) |
+| 8a F12 `group_counts` at 100k distinct values, shuffled time: 92 to 99 ms against the 50 ms gate | note | accepted as a known limit (owner 2026-12-06); optimise next round |
+| 8b W1 `Worker::drop` hang | major | fixed, test with a flooding fake worker |
+| 8b W2 untrusted count bound | minor | fixed |
+| 8b W3 Raw XML worker path untested | minor | fixed (test) |
+| 8b W4 Hello version check untested | minor | fixed (test) |
+| 8b W5 overwrite race at rename | minor | fixed |
+| 8b W6 manifest lacked per-source status | minor | fixed (`9a4a1b9`) |
+| 8b W7 no wall-clock bound on the worker | minor | fixed (silence limit); no-new-privileges approved as follow-up (needs rustix `thread` feature) |
+| 8b W8 Windows Job Object never run | minor | open: Windows CI runs the test; owner's manual Windows run deferred (checklist extended) |
+| 8b W9 fallback hash ignored cancel | minor | fixed |
+| 8b W10 release checksum job | minor | fixed (`scripts/release-sums.sh`); needs a dry-run dispatch |
+| 8b W11 stale README, docs/09, ADR-025 text | minor | fixed (`5e18a07`) |
+| 8b W12 distribution group ids | minor | fixed; ADR-032 amended |
+| 8b N1 abort classification and cap test | note | fixed (cap test pinned, inferred cause worded as inferred) |
+| 8b N2 unparsable `--memory-limit` | note | fixed (worker refuses to run uncapped) |
+| 8b N3 worker string length | note | fixed (host clamps) |
+| 8b N4 bidi controls in CSV | note | fixed; ADR-018 amended |
+| 8b N5 5M margin | note | measured 1,412 MiB (fix round); `perf.yml` reading on CI and Windows pending |
+| 8b N6 actions pinned by tag | note | fixed (all three workflows pinned by SHA with the tag in a comment) |
+
+A6-04 stays unexplained (`benchmarks/r1-app.md`). A6-07: 5M sum with the worker 1,412 MiB in the fix round; CI and Windows readings pending. Audit 7 items F2, F3, F6, N1, N3 and T3 are closed by R1 (audit 8b item 14).
