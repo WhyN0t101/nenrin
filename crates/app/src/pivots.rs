@@ -10,7 +10,7 @@ use nenrin_core::{
 use crate::{
     data::Dataset,
     form::FilterForm,
-    strip::range_texts,
+    strip::{is_ambiguous, range_texts},
     tz::{self, OffsetProvider},
 };
 
@@ -24,11 +24,17 @@ pub struct PivotOption {
     pub outcome: Result<Filter, String>,
 }
 
+const REPEATED_HOUR: &str = "Repeated local hour: switch to UTC for this pivot.";
+
 /// The four options for store row `id` of `data`, `None` when the id is not in the store.
 pub fn options(data: &Dataset, id: u32) -> Option<[PivotOption; 4]> {
+    options_in(data, id, tz::provider(data.zone()))
+}
+
+/// [`options`] with the display zone given, so tests can use a zone with a clock change.
+fn options_in(data: &Dataset, id: u32, zone: &dyn OffsetProvider) -> Option<[PivotOption; 4]> {
     let row = data.loaded.store.row(id)?;
     let status = row.ts_status();
-    let zone = tz::provider(data.zone());
     let make = |pivot, title, value: String, missing: &str| PivotOption {
         pivot,
         title,
@@ -43,12 +49,18 @@ pub fn options(data: &Dataset, id: u32) -> Option<[PivotOption; 4]> {
         (Some(p), Some(e)) => format!("{p} \u{b7} {e}"),
         _ => String::new(),
     };
-    let window = pivot_filter(&row, Pivot::TimeWindow)
+    let window_range = pivot_filter(&row, Pivot::TimeWindow)
         .ok()
-        .and_then(|f| f.time_range)
+        .and_then(|f| f.time_range);
+    let window = window_range
         .and_then(|range| range_texts(range, zone))
         .map(|(from, to)| window_text(&from, &to))
         .unwrap_or_default();
+    let mut time = make(Pivot::TimeWindow, "Within 5 minutes", window, "");
+    // F5: From and To text cannot name the second reading of a repeated local hour.
+    if window_range.is_some_and(|range| is_ambiguous(range, zone)) {
+        time.outcome = Err(REPEATED_HOUR.to_string());
+    }
     Some([
         make(
             Pivot::SameComputer,
@@ -68,7 +80,7 @@ pub fn options(data: &Dataset, id: u32) -> Option<[PivotOption; 4]> {
             provider_event,
             "This event has no provider or no event ID.",
         ),
-        make(Pivot::TimeWindow, "Within 5 minutes", window, ""),
+        time,
     ])
 }
 
@@ -166,6 +178,40 @@ mod tests {
             Err("This event has no usable time (out of range).".to_string())
         );
         assert_eq!(unknown[3].value, "");
+    }
+
+    /// US Eastern 2024: UTC-5, UTC-4 from 2024-03-10 07:00 UTC to 2024-11-03 06:00 UTC.
+    struct Eastern;
+    impl OffsetProvider for Eastern {
+        fn offset_secs(&self, utc_secs: i64) -> i32 {
+            if (1_710_054_000..1_730_613_600).contains(&utc_secs) {
+                -4 * 3600
+            } else {
+                -5 * 3600
+            }
+        }
+    }
+
+    #[test]
+    fn the_time_pivot_is_disabled_in_the_repeated_local_hour_only() {
+        // 2024-11-03: 05:30 UTC is the first 01:30 Eastern, 06:30 UTC the second; noon is plain.
+        let data = test_dataset(&[
+            (1_730_615_400 * SEC, TsStatus::Ok),
+            (1_730_611_800 * SEC, TsStatus::Ok),
+            (1_730_646_000 * SEC, TsStatus::Ok),
+        ]);
+        let second = options_in(&data, 0, &Eastern).expect("row");
+        assert_eq!(
+            second[3].outcome,
+            Err("Repeated local hour: switch to UTC for this pivot.".to_string())
+        );
+        assert!(second[..3].iter().all(|o| o.outcome.is_ok()));
+        let utc = options_in(&data, 0, &crate::tz::Utc).expect("row");
+        assert!(utc[3].outcome.is_ok());
+        let first = options_in(&data, 1, &Eastern).expect("row");
+        assert!(first[3].outcome.is_ok());
+        let noon = options_in(&data, 2, &Eastern).expect("row");
+        assert!(noon[3].outcome.is_ok());
     }
 
     #[test]
