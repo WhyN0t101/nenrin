@@ -102,9 +102,10 @@ const BATCH: usize = 256;
 const POLL: Duration = Duration::from_millis(50);
 /// A worker starts and says `Hello` in milliseconds; 10 s leaves room for a loaded machine.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-/// Longest legitimate silence: hashing the input before `Started` (about 0.1 s per 30 MB
-/// measured), then one chunk of 64 KiB between two messages (milliseconds). 60 s covers
-/// hashing 15 GB at the measured rate and a machine many times slower than the test one.
+/// Longest legitimate silence: the worker hashes the whole input before `Started`, then sends
+/// something at least once per chunk. Measured on the 30 MB sample (hash included): 22 ms
+/// at most between two messages (`benchmarks/r1-fix-core.md`). 60 s is about 2,700 times that
+/// and covers hashing tens of GB at the measured rate.
 pub const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a worker may take to stop after `Cancel` before it is killed.
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
