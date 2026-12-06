@@ -52,6 +52,7 @@ impl SearchableListItem for Facet {
 type Picker = Entity<ComboboxState<SearchableVec<Facet>>>;
 
 /// What the bar tells its owner.
+#[derive(Debug, PartialEq, Eq)]
 pub enum FilterBarEvent {
     /// The form changed. `debounce` is set for typing, which waits 150 ms (plan 4.2).
     Changed { debounce: bool },
@@ -75,6 +76,13 @@ pub struct FilterBar {
 }
 
 impl EventEmitter<FilterBarEvent> for FilterBar {}
+
+/// The event a programmatic replacement of the form (clear, brush, pivot, group click) owes
+/// its owner: the controls' own change events find the form already aligned and say nothing,
+/// so the replacement has to announce itself (audit 8a F2).
+fn replacement_event(form: &FilterForm, next: &FilterForm) -> Option<FilterBarEvent> {
+    (form != next).then_some(FilterBarEvent::Changed { debounce: false })
+}
 
 /// `Name  (1,234)` for a pick list, most rows first as the store returns them.
 pub fn facets(counts: Vec<(&str, u64)>) -> Vec<Facet> {
@@ -273,26 +281,23 @@ impl FilterBar {
     pub fn clear(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         let mut next = self.form.clone();
         next.clear(kind);
-        self.reset_controls(&next, window, cx);
-        self.apply(next, false, cx);
+        self.set_form(next, window, cx);
     }
 
     /// Replaces the whole form (a brush, a pivot or a group click) and runs the filter. The
     /// controls show `next` at once, so nothing is applied that the user cannot see.
     pub fn set_form(&mut self, next: FilterForm, window: &mut Window, cx: &mut Context<Self>) {
-        if next == self.form {
+        let Some(event) = replacement_event(&self.form, &next) else {
             return;
-        }
+        };
         self.reset_controls(&next, window, cx);
-        cx.emit(FilterBarEvent::Changed { debounce: false });
+        cx.emit(event);
         cx.notify();
     }
 
     /// Removes every value.
     pub fn clear_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = FilterForm::default();
-        self.reset_controls(&next, window, cx);
-        self.apply(next, false, cx);
+        self.set_form(FilterForm::default(), window, cx);
     }
 
     /// Moves the controls to `next`. Called with the form already equal to what the controls
@@ -488,5 +493,33 @@ mod tests {
         assert_eq!(field_line(&DARK, true, true), Some(DARK.error_border));
         assert_eq!(field_line(&DARK, false, true), Some(DARK.error_border));
         assert_eq!(field_line(&DARK, false, false), None);
+    }
+
+    #[test]
+    fn clearing_a_filled_form_owes_the_owner_a_changed_event() {
+        // Audit 8a F2: "Clear all" emptied the controls and the table kept the old filter.
+        let filled = FilterForm {
+            text: "logon".into(),
+            channels: vec!["Security".into()],
+            ..FilterForm::default()
+        };
+        let mut one = filled.clone();
+        one.clear(Kind::Text);
+        let changed = Some(FilterBarEvent::Changed { debounce: false });
+        assert_eq!(replacement_event(&filled, &FilterForm::default()), changed);
+        assert_eq!(replacement_event(&filled, &one), changed);
+    }
+
+    #[test]
+    fn an_unchanged_form_emits_nothing() {
+        let form = FilterForm {
+            text: "logon".into(),
+            ..FilterForm::default()
+        };
+        assert_eq!(replacement_event(&form, &form.clone()), None);
+        assert_eq!(
+            replacement_event(&FilterForm::default(), &FilterForm::default()),
+            None
+        );
     }
 }
