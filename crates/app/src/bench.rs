@@ -43,6 +43,7 @@ pub struct Sequence {
 }
 
 impl Sequence {
+    /// A run started at `started`; `expects_load` when a file load must finish before frames count.
     pub fn new(started: Instant, expects_load: bool) -> Self {
         Self {
             started,
@@ -53,10 +54,12 @@ impl Sequence {
         }
     }
 
+    /// The loader finished at `at`; only the first such instant counts.
     pub fn load_finished(&mut self, at: Instant) {
         self.load_finished.get_or_insert(at);
     }
 
+    /// The table over the result existed at `at`; only the first such instant counts.
     pub fn table_created(&mut self, at: Instant) {
         self.table_created.get_or_insert(at);
     }

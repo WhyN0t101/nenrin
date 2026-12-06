@@ -67,6 +67,7 @@ pub struct Strip {
 impl EventEmitter<StripEvent> for Strip {}
 
 impl Strip {
+    /// A strip with no result yet; the owner calls `set` when one arrives.
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             histogram: None,

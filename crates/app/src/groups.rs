@@ -67,6 +67,7 @@ impl Column {
         Column::User,
     ];
 
+    /// Label of this column's button in the Groups tab chooser.
     pub fn name(self) -> &'static str {
         match self {
             Self::Level => "Level",
@@ -78,6 +79,7 @@ impl Column {
         }
     }
 
+    /// Core group key the tab counts by.
     pub fn key(self) -> GroupKey {
         match self {
             Self::Level => GroupKey::Level,
